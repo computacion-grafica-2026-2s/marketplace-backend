@@ -1,0 +1,135 @@
+"""Application settings, loaded from environment variables (and an optional ``.env`` file).
+
+Every variable listed in ``env-examples/backend.env.example`` of the platform repository is
+declared here. Variables without a default are required: a missing one stops startup with a
+message that names the variable (never its value).
+"""
+
+import sys
+from functools import lru_cache
+from pathlib import Path
+from typing import Annotated, Literal
+
+from pydantic import AnyHttpUrl, Field, SecretStr, ValidationError, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+WEEKDAY_CODES = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
+
+
+class SettingsError(RuntimeError):
+    """Raised when the environment does not contain a valid configuration."""
+
+
+def _split_csv(value: object) -> object:
+    if isinstance(value, str):
+        return [item.strip() for item in value.split(",") if item.strip()]
+    return value
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=True,
+        extra="ignore",
+    )
+
+    # Application
+    APP_ENV: Literal["development", "test", "staging", "production"]
+    APP_SECRET_KEY: SecretStr = Field(min_length=1)
+    APP_BASE_URL: AnyHttpUrl
+    CORS_ALLOWED_ORIGINS: Annotated[list[str], NoDecode]
+
+    # Database
+    DATABASE_URL: SecretStr = Field(min_length=1)
+
+    # Email (SMTP behind the EmailSender interface)
+    EMAIL_HOST: str = Field(min_length=1)
+    EMAIL_PORT: int = Field(gt=0, le=65535)
+    EMAIL_USERNAME: str | None = None
+    EMAIL_PASSWORD: SecretStr | None = None
+    EMAIL_FROM: str = Field(min_length=3)
+    EMAIL_USE_STARTTLS: bool = False
+    EMAIL_MAX_ATTACHMENT_BYTES: int = Field(default=10_485_760, gt=0)
+
+    # CAD coordination
+    CAD_WORKER_ENABLED: bool = True
+    CAD_TEMP_DIRECTORY: Path = Path("/var/lib/marketplace/tmp")
+    CAD_PDF_RETENTION_HOURS: int = Field(default=24, gt=0)
+    CAD_WORKER_API_KEY: SecretStr = Field(min_length=1)
+    CAD_CONTRACT_VERSION: str = "1.0"
+
+    # Business defaults (docs/00-assumptions.md)
+    QUOTATION_VALIDITY_DAYS: int = Field(default=7, gt=0)
+    DEFAULT_CURRENCY: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
+    WORKING_DAYS: Annotated[list[str], NoDecode] = ["MON", "TUE", "WED", "THU", "FRI"]
+    CONFIRMATION_SHORTFALL_POLICY: str = Field(default="REJECT", min_length=1)
+    CONFIRMATION_REQUIRES_REVIEW: bool = False
+
+    # Development only: create an admin on seed
+    SEED_ADMIN_EMAIL: str | None = None
+    SEED_ADMIN_PASSWORD: SecretStr | None = None
+
+    @field_validator("CORS_ALLOWED_ORIGINS", "WORKING_DAYS", mode="before")
+    @classmethod
+    def _csv(cls, value: object) -> object:
+        return _split_csv(value)
+
+    @field_validator("EMAIL_USERNAME", "SEED_ADMIN_EMAIL", mode="before")
+    @classmethod
+    def _empty_to_none(cls, value: object) -> object:
+        return None if value == "" else value
+
+    @field_validator("EMAIL_PASSWORD", "SEED_ADMIN_PASSWORD", mode="before")
+    @classmethod
+    def _empty_secret_to_none(cls, value: object) -> object:
+        return None if value == "" else value
+
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def _database_url_is_postgres_psycopg(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().startswith("postgresql+psycopg://"):
+            raise ValueError("must start with 'postgresql+psycopg://' (PostgreSQL via psycopg 3)")
+        return value
+
+    @field_validator("WORKING_DAYS")
+    @classmethod
+    def _working_days_valid(cls, value: list[str]) -> list[str]:
+        if not value:
+            raise ValueError("must contain at least one weekday")
+        unknown = [day for day in value if day not in WEEKDAY_CODES]
+        if unknown:
+            raise ValueError(f"unknown weekday code(s) {unknown}; expected a subset of {WEEKDAY_CODES}")
+        return value
+
+    @property
+    def database_url(self) -> str:
+        return self.DATABASE_URL.get_secret_value()
+
+
+def format_validation_error(exc: ValidationError) -> str:
+    """Readable message naming each offending variable. Never includes the supplied values."""
+    lines = ["Invalid or missing configuration. Fix the following environment variables:"]
+    for err in exc.errors(include_input=False):
+        name = ".".join(str(part) for part in err["loc"]) or "(settings)"
+        problem = "is required but not set" if err["type"] == "missing" else err["msg"]
+        lines.append(f"  - {name}: {problem}")
+    lines.append("See .env.example for the full list of variables.")
+    return "\n".join(lines)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    try:
+        return Settings()
+    except ValidationError as exc:
+        raise SettingsError(format_validation_error(exc)) from None
+
+
+def load_settings_or_exit() -> Settings:
+    """Load settings for process entry points: print the message and exit with status 1."""
+    try:
+        return get_settings()
+    except SettingsError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1) from None
