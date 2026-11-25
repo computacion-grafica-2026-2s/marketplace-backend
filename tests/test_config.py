@@ -1,0 +1,120 @@
+"""Settings loading and the startup failure when required values are missing."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from app.core.config import Settings, SettingsError, format_validation_error, get_settings
+from tests.conftest import TEST_ENV
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_valid_environment_loads(settings: Settings) -> None:
+    assert settings.APP_ENV == "test"
+    assert settings.CORS_ALLOWED_ORIGINS == ["http://localhost:3000"]
+    assert settings.WORKING_DAYS == ["MON", "TUE", "WED", "THU", "FRI"]
+    assert settings.QUOTATION_VALIDITY_DAYS == 7
+    assert settings.DEFAULT_CURRENCY == "USD"
+    assert settings.CONFIRMATION_SHORTFALL_POLICY == "REJECT"
+    assert settings.CONFIRMATION_REQUIRES_REVIEW is False
+    assert settings.EMAIL_USERNAME is None
+
+
+def test_env_example_declares_every_setting_and_loads(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]
+) -> None:
+    """.env.example must stay in sync with Settings."""
+    example = REPO_ROOT / ".env.example"
+    declared = {
+        line.split("=", 1)[0]
+        for line in example.read_text(encoding="utf-8").splitlines()
+        if "=" in line and not line.startswith("#")
+    }
+    assert declared == set(Settings.model_fields)
+    for key in test_env:
+        monkeypatch.delenv(key)
+    loaded = Settings(_env_file=example)
+    assert loaded.APP_ENV == "development"
+
+
+def test_csv_lists_are_split(monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]) -> None:
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "http://a.example, http://b.example")
+    monkeypatch.setenv("WORKING_DAYS", "MON,WED")
+    loaded = Settings(_env_file=None)
+    assert loaded.CORS_ALLOWED_ORIGINS == ["http://a.example", "http://b.example"]
+    assert loaded.WORKING_DAYS == ["MON", "WED"]
+
+
+@pytest.mark.parametrize("name", sorted(set(TEST_ENV)))
+def test_each_required_variable_is_enforced(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str], name: str
+) -> None:
+    monkeypatch.delenv(name)
+    with pytest.raises(ValidationError) as info:
+        Settings(_env_file=None)
+    assert name in format_validation_error(info.value)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("DATABASE_URL", "mysql://x"),
+        ("APP_ENV", "qa"),
+        ("EMAIL_PORT", "0"),
+        ("DEFAULT_CURRENCY", "usd"),
+        ("WORKING_DAYS", "MON,FUNDAY"),
+        ("QUOTATION_VALIDITY_DAYS", "0"),
+    ],
+)
+def test_invalid_values_are_rejected(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str], name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_error_message_does_not_contain_secret_values(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", "mysql://user:supersecretpw@host/db")
+    with pytest.raises(ValidationError) as info:
+        Settings(_env_file=None)
+    assert "supersecretpw" not in format_validation_error(info.value)
+
+
+def test_get_settings_raises_settings_error(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str], tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)  # no .env here
+    monkeypatch.delenv("DATABASE_URL")
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(SettingsError, match="DATABASE_URL"):
+            get_settings()
+    finally:
+        get_settings.cache_clear()
+
+
+def test_starting_the_app_without_database_url_fails_with_a_clear_message(
+    tmp_path: Path, test_env: dict[str, str]
+) -> None:
+    env = {k: v for k, v in test_env.items() if k != "DATABASE_URL"}
+    code = "from app.main import create_app; create_app()"
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=tmp_path,  # no .env file in this directory
+        env={**env, "PYTHONPATH": str(REPO_ROOT), "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    assert result.returncode == 1
+    assert "DATABASE_URL: is required but not set" in result.stderr
+    assert "Traceback" not in result.stderr
