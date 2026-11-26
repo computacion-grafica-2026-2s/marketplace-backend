@@ -5,8 +5,13 @@ INTERIOR_STUDY components). Sample data (only when ``APP_ENV`` is ``development`
 admin user from ``SEED_ADMIN_EMAIL`` and ``SEED_ADMIN_PASSWORD`` when both are set. No sample customer.
 
 EVERY catalog value below is a PLACEHOLDER: no real product data exists yet. The values are
-illustrative and must be replaced by the business before any real use. Materials, operations,
-prices and transport rates are not seeded here (a later task does that).
+illustrative and must be replaced by the business before any real use.
+
+Sample master data (development and test only, also PLACEHOLDER): materials with stock and lead times,
+prices, the table and chair production operations of docs/phase1/02-bom-operations-dag.md, a minimal
+operation chain for the other three products, a transport rate for CO and pricing parameters. Stock,
+prices, rates and parameters are created when missing and never overwritten (they belong to the admin
+once they exist). Operations and their links follow the seed values like the catalog does.
 
 Rows are upserted by ``code`` (products), ``(product, name)`` (parameters, components) or email
 (admin), so running the seed twice creates no duplicates. A row that exists is updated to the values
@@ -14,18 +19,28 @@ below; rows that are not listed here are left alone. An existing admin account i
 """
 
 import logging
+import secrets
 import sys
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, load_settings_or_exit
 from app.core.database import get_session_factory
 from app.modules.authentication import passwords
-from app.modules.production.models import ProductComponent
+from app.modules.materials.models import Material, MaterialPrice, PricingParameter, TransportRate
+from app.modules.production.models import (
+    OperationComponentInput,
+    OperationDependency,
+    OperationMaterial,
+    ProductComponent,
+    ProductionOperation,
+)
 from app.modules.products.models import Product, ProductParameter
 from app.modules.users.models import User
 
@@ -312,10 +327,105 @@ class SeedError(RuntimeError):
     pass
 
 
-def seed_sample_data(session: Session, settings: Settings) -> None:
-    """Development and test only. Creates the admin user when both SEED_ADMIN_* values are set."""
-    if settings.APP_ENV not in SAMPLE_DATA_ENVIRONMENTS:
-        raise SeedError("Sample data is only allowed when APP_ENV is development or test.")
+SYSTEM_USER_EMAIL = "system@marketplace.invalid"
+# Placeholder prices and parameters apply from here, so any calculation date finds them.
+SEED_EFFECTIVE_FROM = datetime(2000, 1, 1, tzinfo=UTC)
+SEED_CURRENCY = "USD"
+
+
+@dataclass(frozen=True)
+class MaterialSpec:
+    code: str
+    name: str
+    unit: str
+    on_hand: Decimal
+    lead_time_days: Decimal
+    unit_price: Decimal
+
+
+@dataclass(frozen=True)
+class OperationSpec:
+    product_code: str
+    name: str
+    operation_type: str
+    duration_days: Decimal | None
+    duration_source: str = "FIXED"
+    materials: tuple[tuple[str, str], ...] = ()  # (material code, quantity formula)
+    component_inputs: tuple[str, ...] = ()  # names of components of the owning product
+    sequence_hint: int = 0
+
+
+MATERIALS: list[MaterialSpec] = [
+    MaterialSpec("WOOD_TABLE", "Table wood (PLACEHOLDER)", "kg", _d("100"), _d("3"), _d("2.50")),
+    MaterialSpec("WOOD_CHAIR", "Chair wood (PLACEHOLDER)", "kg", _d("0"), _d("2"), _d("3.00")),
+    MaterialSpec("FASTENERS", "Fasteners (PLACEHOLDER)", "unit", _d("500"), _d("1"), _d("0.10")),
+]
+
+OPERATIONS: list[OperationSpec] = [
+    OperationSpec(
+        "TABLE",
+        "T1 Table fabrication",
+        "FABRICATION",
+        _d("5"),
+        materials=(("WOOD_TABLE", "p.table_width * 0.01"),),
+    ),
+    OperationSpec("CHAIR", "C1 Chair fabrication", "FABRICATION", _d("3"), materials=(("WOOD_CHAIR", "4"),)),
+    OperationSpec(
+        "INTERIOR_STUDY",
+        "F1 Final assembly",
+        "ASSEMBLY",
+        _d("1"),
+        materials=(("FASTENERS", "16"),),
+        component_inputs=("table", "chair"),
+        sequence_hint=10,
+    ),
+    OperationSpec("INTERIOR_STUDY", "F2 Packaging", "PACKAGING", _d("1"), sequence_hint=20),
+    OperationSpec(
+        "INTERIOR_STUDY",
+        "F3 Transportation",
+        "TRANSPORTATION",
+        None,
+        duration_source="TRANSPORT_RATE",
+        sequence_hint=30,
+    ),
+]
+# (product code, predecessor name, successor name)
+DEPENDENCIES: list[tuple[str, str, str]] = [
+    ("INTERIOR_STUDY", "F1 Final assembly", "F2 Packaging"),
+    ("INTERIOR_STUDY", "F2 Packaging", "F3 Transportation"),
+]
+# The other sellable products get a minimal valid chain (assembly, packaging, transportation), no materials.
+for _code in ("EXTERIOR_STUDY", "MUSIC_BOX", "DRONE_CHASSIS"):
+    OPERATIONS += [
+        OperationSpec(_code, "Assembly (PLACEHOLDER)", "ASSEMBLY", _d("1"), sequence_hint=10),
+        OperationSpec(_code, "Packaging (PLACEHOLDER)", "PACKAGING", _d("1"), sequence_hint=20),
+        OperationSpec(
+            _code,
+            "Transportation (PLACEHOLDER)",
+            "TRANSPORTATION",
+            None,
+            duration_source="TRANSPORT_RATE",
+            sequence_hint=30,
+        ),
+    ]
+    DEPENDENCIES += [
+        (_code, "Assembly (PLACEHOLDER)", "Packaging (PLACEHOLDER)"),
+        (_code, "Packaging (PLACEHOLDER)", "Transportation (PLACEHOLDER)"),
+    ]
+
+# PLACEHOLDER pricing parameters. 0 means "not configured": quotations then carry pricing_configured=false.
+PRICING_PARAMETERS: list[tuple[str, Decimal, str, str]] = [
+    ("labor_rate_per_day.FABRICATION", _d("20"), "USD per day", "PLACEHOLDER labor rate"),
+    ("labor_rate_per_day.ASSEMBLY", _d("20"), "USD per day", "PLACEHOLDER labor rate"),
+    ("labor_rate_per_day.PACKAGING", _d("10"), "USD per day", "PLACEHOLDER labor rate"),
+    ("overhead_percent", _d("0"), "percent", "PLACEHOLDER overhead"),
+    ("margin_percent", _d("0"), "percent", "PLACEHOLDER margin"),
+    ("tax_percent", _d("0"), "percent", "PLACEHOLDER tax"),
+]
+
+
+def _seed_admin(session: Session, settings: Settings) -> None:
+    """Creates the admin user when both SEED_ADMIN_* values are set."""
     email = settings.SEED_ADMIN_EMAIL
     password = settings.SEED_ADMIN_PASSWORD
     if not email or password is None:
@@ -342,6 +452,164 @@ def seed_sample_data(session: Session, settings: Settings) -> None:
     )
     session.flush()
     logger.info("admin user created")
+
+
+def _author(session: Session) -> User:
+    """The user recorded as ``created_by`` of prices and parameters: the first admin, else a system user.
+
+    The system user is inactive and its password hash is random text that is not a valid hash, so no
+    password can ever match it.
+    """
+    admin = session.scalar(
+        select(User).where(User.role == "ADMIN").order_by(User.created_at, User.id).limit(1)
+    )
+    if admin is not None:
+        return admin
+    system = session.scalar(select(User).where(func.lower(User.email) == SYSTEM_USER_EMAIL))
+    if system is None:
+        system = User(
+            name="System (PLACEHOLDER seed author)",
+            email=SYSTEM_USER_EMAIL,
+            password_hash="!unusable-" + secrets.token_hex(32),
+            role="CUSTOMER",
+            is_active=False,
+        )
+        session.add(system)
+        session.flush()
+    return system
+
+
+def _seed_materials(session: Session, author: User) -> None:
+    for spec in MATERIALS:
+        material = session.scalar(select(Material).where(Material.code == spec.code))
+        if material is None:
+            material = Material(
+                code=spec.code,
+                name=spec.name,
+                description=f"PLACEHOLDER material. {PLACEHOLDER_NOTE}",
+                unit=spec.unit,
+                on_hand_quantity=spec.on_hand,
+                reserved_quantity=Decimal(0),
+                procurement_lead_time_days=spec.lead_time_days,
+                is_active=True,
+            )
+            session.add(material)
+            session.flush()
+        session.execute(
+            pg_insert(MaterialPrice)
+            .values(
+                material_id=material.id,
+                unit_price=spec.unit_price,
+                currency=SEED_CURRENCY,
+                effective_from=SEED_EFFECTIVE_FROM,
+                created_by=author.id,
+                note="PLACEHOLDER price",
+            )
+            .on_conflict_do_nothing(constraint="material_prices_material_id_effective_from_key")
+        )
+
+
+def _seed_rates_and_parameters(session: Session, author: User) -> None:
+    rate = session.scalar(
+        select(TransportRate).where(TransportRate.country_code == "CO", TransportRate.region_code.is_(None))
+    )
+    if rate is None:
+        session.add(
+            TransportRate(
+                country_code="CO",
+                region_code=None,
+                duration_days=_d("3"),
+                price=_d("15.00"),
+                currency=SEED_CURRENCY,
+                is_active=True,
+            )
+        )
+    for key, value, unit, description in PRICING_PARAMETERS:
+        session.execute(
+            pg_insert(PricingParameter)
+            .values(
+                key=key,
+                value=value,
+                unit=unit,
+                description=description,
+                effective_from=SEED_EFFECTIVE_FROM,
+                created_by=author.id,
+            )
+            .on_conflict_do_nothing(constraint="pricing_parameters_key_effective_from_key")
+        )
+
+
+def _seed_operations(session: Session) -> None:
+    products = {p.code: p for p in session.scalars(select(Product))}
+    materials = {m.code: m for m in session.scalars(select(Material))}
+    operations: dict[tuple[str, str], ProductionOperation] = {}
+    for spec in OPERATIONS:
+        product = products[spec.product_code]
+        row = session.scalar(
+            select(ProductionOperation).where(
+                ProductionOperation.product_id == product.id, ProductionOperation.name == spec.name
+            )
+        )
+        if row is None:
+            row = ProductionOperation(product_id=product.id, name=spec.name)
+            session.add(row)
+        row.operation_type = spec.operation_type
+        row.duration_source = spec.duration_source
+        row.duration_days = spec.duration_days
+        row.condition_expr = None
+        row.sequence_hint = spec.sequence_hint
+        row.is_active = True
+        session.flush()
+        operations[(spec.product_code, spec.name)] = row
+
+        for material_code, formula in spec.materials:
+            link = session.scalar(
+                select(OperationMaterial).where(
+                    OperationMaterial.operation_id == row.id,
+                    OperationMaterial.material_id == materials[material_code].id,
+                )
+            )
+            if link is None:
+                link = OperationMaterial(operation_id=row.id, material_id=materials[material_code].id)
+                session.add(link)
+            link.quantity_formula = formula
+        for component_name in spec.component_inputs:
+            component = session.scalar(
+                select(ProductComponent).where(
+                    ProductComponent.parent_product_id == product.id, ProductComponent.name == component_name
+                )
+            )
+            assert component is not None, f"component {component_name} of {spec.product_code} is not seeded"
+            exists = session.scalar(
+                select(OperationComponentInput.id).where(
+                    OperationComponentInput.operation_id == row.id,
+                    OperationComponentInput.product_component_id == component.id,
+                )
+            )
+            if exists is None:
+                session.add(OperationComponentInput(operation_id=row.id, product_component_id=component.id))
+    for product_code, predecessor, successor in DEPENDENCIES:
+        pred, succ = operations[(product_code, predecessor)], operations[(product_code, successor)]
+        exists = session.scalar(
+            select(OperationDependency.id).where(
+                OperationDependency.predecessor_operation_id == pred.id,
+                OperationDependency.successor_operation_id == succ.id,
+            )
+        )
+        if exists is None:
+            session.add(OperationDependency(predecessor_operation_id=pred.id, successor_operation_id=succ.id))
+    session.flush()
+
+
+def seed_sample_data(session: Session, settings: Settings) -> None:
+    """Development and test only: admin user (when configured) and the PLACEHOLDER master data."""
+    if settings.APP_ENV not in SAMPLE_DATA_ENVIRONMENTS:
+        raise SeedError("Sample data is only allowed when APP_ENV is development or test.")
+    _seed_admin(session, settings)
+    author = _author(session)
+    _seed_materials(session, author)
+    _seed_rates_and_parameters(session, author)
+    _seed_operations(session)
 
 
 def run(session: Session, settings: Settings) -> None:

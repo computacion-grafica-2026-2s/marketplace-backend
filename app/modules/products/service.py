@@ -29,6 +29,20 @@ def get_catalog_product(session: Session, product_id: uuid.UUID) -> Product:
     return product
 
 
+def get_product_any(session: Session, product_id: uuid.UUID) -> Product | None:
+    """A product by id whatever its type or state (for existing quotations). ``None`` when unknown."""
+    return repository.get_by_id(session, product_id)
+
+
+def get_products_by_ids(session: Session, product_ids: set[uuid.UUID]) -> dict[uuid.UUID, Product]:
+    return {p.id: p for p in repository.list_by_ids(session, product_ids)}
+
+
+def list_parameter_rows(session: Session, product_id: uuid.UUID) -> list[ProductParameter]:
+    """Parameter definitions of any product (no catalog visibility check)."""
+    return repository.list_parameters(session, product_id)
+
+
 def list_parameters(session: Session, product_id: uuid.UUID) -> tuple[Product, list[ProductParameter]]:
     """The catalog product and its parameter definitions ordered by ``display_order``."""
     product = get_catalog_product(session, product_id)

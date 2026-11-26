@@ -12,10 +12,12 @@ from app.core.config import Settings, load_settings_or_exit
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import CorrelationIdMiddleware
+from app.infrastructure.persistence import registry  # noqa: F401  (registers every table for foreign keys)
 from app.modules.authentication import api as auth_api
 from app.modules.authentication.rate_limit import RateLimiter
 from app.modules.configuration import api as configuration_api
 from app.modules.products import api as products_api
+from app.modules.quotations import api as quotations_api
 from app.modules.users import api as users_api
 
 API_PREFIX = "/api/v1"
@@ -45,4 +47,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(users_api.router, prefix=API_PREFIX)
     app.include_router(products_api.router, prefix=API_PREFIX)
     app.include_router(configuration_api.router, prefix=API_PREFIX)
+    app.include_router(quotations_api.router, prefix=API_PREFIX)
     return app

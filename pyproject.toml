@@ -96,6 +96,12 @@ layers = [
 ]
 
 [[tool.importlinter.contracts]]
+name = "The job queue knows no feature module"
+type = "forbidden"
+source_modules = ["app.infrastructure.job_queue"]
+forbidden_modules = ["app.modules", "app.workers", "app.main"]
+
+[[tool.importlinter.contracts]]
 name = "Core and modules never import the application entry points"
 type = "forbidden"
 source_modules = ["app.core", "app.modules", "app.infrastructure"]

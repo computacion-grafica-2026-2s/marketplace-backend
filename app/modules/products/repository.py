@@ -26,6 +26,16 @@ def get_active_sellable(session: Session, product_id: uuid.UUID) -> Product | No
     return session.scalar(stmt)
 
 
+def get_by_id(session: Session, product_id: uuid.UUID) -> Product | None:
+    return session.get(Product, product_id)
+
+
+def list_by_ids(session: Session, product_ids: set[uuid.UUID]) -> list[Product]:
+    if not product_ids:
+        return []
+    return list(session.scalars(select(Product).where(Product.id.in_(product_ids))))
+
+
 def list_parameters(session: Session, product_id: uuid.UUID) -> list[ProductParameter]:
     stmt = (
         select(ProductParameter)

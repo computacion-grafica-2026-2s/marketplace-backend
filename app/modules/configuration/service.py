@@ -42,6 +42,18 @@ def definitions_for(session: Session, product_id: uuid.UUID) -> tuple[Product, l
     return product, [to_definition(r) for r in rows]
 
 
+def definitions_for_existing(
+    session: Session, product_id: uuid.UUID
+) -> tuple[Product, list[ParameterDefinition]] | None:
+    """Product and definitions for a stored quotation. No catalog visibility check: the product may
+    have been deactivated since the quotation was requested. ``None`` when the product is gone."""
+    product = products_service.get_product_any(session, product_id)
+    if product is None:
+        return None
+    rows = products_service.list_parameter_rows(session, product_id)
+    return product, [to_definition(r) for r in rows]
+
+
 def validate_for_product(
     session: Session, product_id: uuid.UUID, configuration: dict[str, Any]
 ) -> ValidationResult:

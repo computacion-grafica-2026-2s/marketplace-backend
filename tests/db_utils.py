@@ -27,11 +27,13 @@ def admin_url() -> URL:
     return make_url(value)
 
 
-def create_database(prefix: str) -> URL:
+def create_database(prefix: str, template: URL | None = None) -> URL:
+    """A new database, optionally cloned from ``template`` (which must have no open connections)."""
     name = f"{prefix}_{uuid.uuid4().hex[:10]}"
     engine = create_engine(admin_url(), isolation_level="AUTOCOMMIT")
     with engine.connect() as conn:
-        conn.execute(text(f'CREATE DATABASE "{name}"'))
+        suffix = f' TEMPLATE "{template.database}"' if template is not None else ""
+        conn.execute(text(f'CREATE DATABASE "{name}"{suffix}'))
     engine.dispose()
     return admin_url().set(database=name)
 
@@ -44,8 +46,8 @@ def drop_database(url: URL) -> None:
 
 
 @contextmanager
-def temporary_database(prefix: str) -> Iterator[URL]:
-    url = create_database(prefix)
+def temporary_database(prefix: str, template: URL | None = None) -> Iterator[URL]:
+    url = create_database(prefix, template)
     try:
         yield url
     finally:
