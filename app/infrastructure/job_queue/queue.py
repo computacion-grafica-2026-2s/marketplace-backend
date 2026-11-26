@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -141,7 +141,7 @@ def enqueue(
     return EnqueueResult(existing, False)
 
 
-def _to_claimed(job: Job) -> ClaimedJob:
+def to_claimed(job: Job) -> ClaimedJob:
     return ClaimedJob(
         id=job.id,
         job_type=job.job_type,
@@ -156,6 +156,44 @@ def _to_claimed(job: Job) -> ClaimedJob:
     )
 
 
+def claim_in_session(
+    session: Session,
+    *,
+    worker_type: str,
+    job_types: Sequence[str],
+    worker_id: str,
+    now: datetime,
+    extra_conditions: Sequence[ColumnElement[bool]] = (),
+) -> ClaimedJob | None:
+    """Claim one due ``PENDING`` job inside the caller's transaction (the caller commits).
+
+    Lets a caller change other rows in the SAME transaction as the claim, so a failure rolls both
+    back and the job stays ``PENDING``. ``extra_conditions`` narrow the candidates (for example by
+    payload) without skipping other jobs.
+    """
+    job = session.execute(
+        select(Job)
+        .where(
+            Job.status == STATUS_PENDING,
+            Job.worker_type == worker_type,
+            Job.job_type.in_(list(job_types)),
+            Job.available_at <= now,
+            *extra_conditions,
+        )
+        .order_by(Job.available_at, Job.created_at, Job.id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    ).scalar_one_or_none()
+    if job is None:
+        return None
+    job.status = STATUS_PROCESSING
+    job.attempts += 1
+    job.locked_at = now
+    job.locked_by = worker_id
+    session.flush()
+    return to_claimed(job)
+
+
 def claim_next(
     factory: SessionFactory,
     *,
@@ -167,26 +205,45 @@ def claim_next(
     """Claim one due ``PENDING`` job, or return ``None``. The claim is committed before returning."""
     moment = now or utc_now()
     with factory() as session, session.begin():
+        return claim_in_session(
+            session, worker_type=worker_type, job_types=job_types, worker_id=worker_id, now=moment
+        )
+
+
+class LockExtension(StrEnum):
+    EXTENDED = "EXTENDED"
+    NOT_HELD = "NOT_HELD"  # the job is not PROCESSING, or locked by someone else
+    NOT_FOUND = "NOT_FOUND"
+
+
+def extend_lock(
+    factory: SessionFactory,
+    *,
+    job_id: uuid.UUID,
+    worker_type: str,
+    worker_id: str,
+    now: datetime | None = None,
+) -> LockExtension:
+    """Heartbeat: move ``locked_at`` to ``now`` while the job is ``PROCESSING`` and locked by the worker."""
+    moment = now or utc_now()
+    with factory() as session, session.begin():
         job = session.execute(
-            select(Job)
-            .where(
-                Job.status == STATUS_PENDING,
-                Job.worker_type == worker_type,
-                Job.job_type.in_(list(job_types)),
-                Job.available_at <= moment,
-            )
-            .order_by(Job.available_at, Job.created_at, Job.id)
-            .limit(1)
-            .with_for_update(skip_locked=True)
+            select(Job).where(Job.id == job_id, Job.worker_type == worker_type).with_for_update()
         ).scalar_one_or_none()
         if job is None:
-            return None
-        job.status = STATUS_PROCESSING
-        job.attempts += 1
+            return LockExtension.NOT_FOUND
+        if job.status != STATUS_PROCESSING or job.locked_by != worker_id:
+            return LockExtension.NOT_HELD
         job.locked_at = moment
-        job.locked_by = worker_id
-        session.flush()
-        return _to_claimed(job)
+        return LockExtension.EXTENDED
+
+
+def fail_in_session(session: Session, job_id: uuid.UUID, error: str, now: datetime) -> None:
+    """Make a job ``FAILED`` (no retry) inside the caller's transaction."""
+    job = session.execute(select(Job).where(Job.id == job_id).with_for_update()).scalar_one()
+    job.status = STATUS_FAILED
+    job.last_error = _safe_error(error)
+    job.completed_at = now
 
 
 def _owned_processing_job(session: Session, claimed: ClaimedJob) -> Job | None:
@@ -284,7 +341,7 @@ def recover_stuck(
                 job.last_error = "lock timeout and no attempts left"
                 dead.append(job.id)
                 if on_dead is not None:
-                    on_dead(session, _to_claimed(job))
+                    on_dead(session, to_claimed(job))
             else:
                 job.status = STATUS_PENDING
                 job.available_at = moment

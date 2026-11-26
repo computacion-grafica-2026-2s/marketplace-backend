@@ -13,6 +13,8 @@ dependencies = [
     "pydantic-settings==2.16.3",
     "argon2-cffi==25.1.0",
     "pyjwt==2.15.1",
+    "python-multipart==0.0.34",
+    "jsonschema==4.26.0",
 ]
 
 [dependency-groups]
@@ -21,7 +23,6 @@ dev = [
     "httpx==0.28.1",
     "ruff==0.17.6",
     "mypy==2.4.1",
-    "jsonschema==4.26.0",
     "types-jsonschema==4.26.0.20261006",
     "import-linter==2.17",
     "hypothesis==6.170.17",
@@ -51,6 +52,8 @@ ignore_missing_imports = true
 
 [tool.ruff.lint.per-file-ignores]
 "migrations/versions/*" = ["E501"]
+# tests/cad reuses the fixtures of tests/quotations by importing them (pytest fixture re-export).
+"tests/cad/*.py" = ["F811"]
 
 [tool.importlinter]
 root_package = "app"
