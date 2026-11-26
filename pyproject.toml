@@ -58,6 +58,7 @@ ignore_missing_imports = true
 "tests/cad/*.py" = ["F811"]
 "tests/notifications/*.py" = ["F811"]
 "tests/orders/*.py" = ["F811"]
+"tests/admin/*.py" = ["F811"]
 
 [tool.importlinter]
 root_package = "app"

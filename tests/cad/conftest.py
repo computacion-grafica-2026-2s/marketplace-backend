@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -53,7 +53,9 @@ def cad_settings(settings: Settings, pdf_dir: Path) -> Settings:
     return settings.model_copy(update={"CAD_TEMP_DIRECTORY": pdf_dir})
 
 
-def build_client(settings: Settings, factory: SessionFactory, clock: FakeClock) -> Iterator[TestClient]:
+def build_client(
+    settings: Settings, factory: SessionFactory, clock: FakeClock
+) -> Generator[TestClient, None, None]:
     app = create_app(settings)
     app.state.clock = clock
 

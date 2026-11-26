@@ -5,10 +5,12 @@ datastore (it also holds the job queue). This repository owns the database schem
 the contract schemas. The design documents live in the platform repository
 (`marketplace-platform`, folder `docs/`).
 
-Status: foundation (task B1), authentication (task B2), catalog and configuration (task B3), the planning engine (task B4), the quotation workflow with the job queue (task B5), the CAD coordination endpoints (task B6), email (task B7) and orders with confirmation (task B8). It contains the project layout,
+Status: foundation (task B1), authentication (task B2), catalog and configuration (task B3), the planning engine (task B4), the quotation workflow with the job queue (task B5), the CAD coordination endpoints (task B6), email (task B7), orders with confirmation (task B8) and the admin API (task B9). It contains the project layout,
 settings, database session, models for all 21 tables, the initial migration, `/api/v1/health` and
 `/api/v1/health/ready`, the error envelope, correlation ids, JSON logging, Dockerfile and CI, and
-the `/api/v1/auth/*` endpoints, the `/api/v1/products*` endpoints, the `/api/v1/quotations*` endpoints, the quotation worker, the internal CAD API under `/api/v1/internal/cad/*` and the seed script.
+the `/api/v1/auth/*` endpoints, the `/api/v1/products*` endpoints, the `/api/v1/quotations*` endpoints,
+the `/api/v1/admin/*` endpoints, the quotation worker, the internal CAD API under `/api/v1/internal/cad/*`
+and the seed script.
 
 ## Stack
 
@@ -678,6 +680,17 @@ and `RATE_LIMITED` already existed.
 
 `CONFIRMATION_RATE_LIMIT_PER_MINUTE` (default 20). `CONFIRMATION_SHORTFALL_POLICY` stays `REJECT` (the only value).
 
+## Admin API (task B9)
+
+All routes under `/api/v1/admin/*` require `require_admin` (`401` unauthenticated, `403` for customers). Every write records an `admin_audit_log` row (`before_value` and `after_value`) in the same transaction.
+
+- **Products & parameters** (`app/modules/admin/api.py`, `app/modules/admin/products.py`): `GET/POST /admin/products`, `GET/PATCH /admin/products/{id}`, `POST/PATCH/DELETE /admin/products/{id}/parameters`. Activating a `SELLABLE` product validates its full production structure; deleting or changing a parameter checks that active formulas/conditions remain valid.
+- **Materials, prices, pricing parameters & transport rates** (`app/modules/materials/admin_api.py`): `GET/POST/PATCH /admin/materials`, `GET/POST /admin/prices`, `GET/POST /admin/pricing-parameters`, `GET/PUT /admin/transport-rates`. Material prices and pricing parameters are **append-only** (new `effective_from` rows, never `UPDATE`).
+- **Inventory & reconciliation** (`app/modules/inventory/admin_api.py`): `PATCH /admin/inventory/{material_id}` (row-locked, rejects `on_hand < reserved_quantity` with `409`), `GET /admin/reports/stock-reconciliation`.
+- **Production structure** (`app/modules/production/admin_api.py`, `structure_check.py`): CRUD for operations, dependencies, operation materials, product components, and component inputs. Edits run the B4 DAG (`V1`–`V8`) and formula validators and roll back invalid changes with field details.
+- **Quotations, orders, jobs & audit log**: `GET /admin/quotations`, `GET /admin/quotations/{id}`, `POST /admin/quotations/{id}/recalculate` (for `REQUIRES_REVIEW` quotations, enqueues `CALCULATE_QUOTATION` with an incremented run number), `GET /admin/orders`, `GET /admin/orders/{id}`, `PATCH /admin/orders/{id}/status`, `GET /admin/jobs` (safe metadata only, never payloads or tokens), `POST /admin/jobs/{id}/retry` (`DEAD` or `FAILED` jobs), and `GET /admin/audit-log`.
+- **Quotation creation rate limit**: `POST /api/v1/quotations` is limited by `QUOTATION_RATE_LIMIT_PER_HOUR` (default `10` per authenticated user per hour, `0` disables; in-process, single-process only).
+
 ## Seed data: master data
 
 `python -m scripts.seed` also seeds, **only when `APP_ENV` is `development` or `test`**, PLACEHOLDER master data so the table
@@ -732,4 +745,4 @@ return a generic `INTERNAL_ERROR` and are logged server-side only.
 
 ## Not yet implemented
 
-Password recovery, the admin endpoints other than the order status change (task B9), the CAD worker itself (task C1), a rate limit for quotation creation (10 per hour per user in the API summary, not part of B5), customer cancel and admin recalculation of quotations.
+Password recovery, the CAD worker itself (in `marketplace-cad-worker`, task C1/C2), and customer order cancellation.
