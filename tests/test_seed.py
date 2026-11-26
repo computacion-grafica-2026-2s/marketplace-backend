@@ -174,7 +174,7 @@ def test_existing_account_is_not_modified(empty_db: URL, settings: Settings) -> 
         )
         session.commit()
         seed.run(session, configured)
-        user = session.scalars(select(User)).one()
+        user = session.scalars(select(User).where(User.email == ADMIN_EMAIL)).one()
         assert user.role == "CUSTOMER"
         assert passwords.verify_password(user.password_hash, "another-long-password")
     engine.dispose()
@@ -185,7 +185,8 @@ def test_no_admin_without_both_values(empty_db: URL, settings: Settings) -> None
     for overrides in ({"SEED_ADMIN_EMAIL": ADMIN_EMAIL}, {"SEED_ADMIN_PASSWORD": ADMIN_PASSWORD}, {}):
         with Session(engine) as session:
             seed.run(session, make_settings(settings, **overrides))
-            assert counts(session)["users"] == 0
+            admins = session.scalar(select(func.count()).select_from(User).where(User.role == "ADMIN"))
+            assert admins == 0  # only the inactive system user of the sample data exists
     engine.dispose()
 
 
