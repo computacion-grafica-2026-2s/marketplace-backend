@@ -19,10 +19,13 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-DATA_NUMBER = "NUMBER"
-DATA_INTEGER = "INTEGER"
-DATA_ENUM = "ENUM"
-DATA_BOOLEAN = "BOOLEAN"
+# Defined in products (configuration depends on products, not the other way round). Re-exported here
+# because they are part of this module's public vocabulary.
+from app.modules.products.constants import DATA_BOOLEAN as DATA_BOOLEAN
+from app.modules.products.constants import DATA_ENUM as DATA_ENUM
+from app.modules.products.constants import DATA_INTEGER as DATA_INTEGER
+from app.modules.products.constants import DATA_NUMBER as DATA_NUMBER
+from app.modules.products.constants import canonical_decimal as canonical_decimal
 
 # Error codes (stable, part of the API).
 REQUIRED = "REQUIRED"
@@ -81,13 +84,6 @@ class _Invalid(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
-
-
-def canonical_decimal(value: Decimal) -> str:
-    """Plain-notation text without exponent or trailing zeros (``Decimal('1.20E+3')`` gives ``'1200'``)."""
-    if value == 0:
-        return "0"
-    return format(value.normalize(), "f")
 
 
 def _to_decimal(raw: Any) -> Decimal:
