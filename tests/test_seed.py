@@ -1,0 +1,266 @@
+"""Seed script: idempotency, reference versus sample data, admin creation, CLI entry point."""
+
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
+from decimal import Decimal
+
+import pytest
+from pydantic import SecretStr
+from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.engine import URL
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.modules.authentication import passwords
+from app.modules.production.models import ProductComponent
+from app.modules.products.models import Product, ProductParameter
+from app.modules.users.models import User
+from scripts import seed
+from tests import db_utils
+
+SELLABLE_CODES = {"INTERIOR_STUDY", "EXTERIOR_STUDY", "MUSIC_BOX", "DRONE_CHASSIS"}
+ADMIN_EMAIL = "seed-admin@example.invalid"
+ADMIN_PASSWORD = "a-long-seed-password"
+
+
+@pytest.fixture
+def empty_db() -> Iterator[URL]:
+    with db_utils.temporary_database("mp_seed") as url:
+        db_utils.alembic_upgrade(url)
+        yield url
+
+
+def counts(session: Session) -> dict[str, int]:
+    return {
+        "products": session.scalar(select(func.count()).select_from(Product)) or 0,
+        "parameters": session.scalar(select(func.count()).select_from(ProductParameter)) or 0,
+        "components": session.scalar(select(func.count()).select_from(ProductComponent)) or 0,
+        "users": session.scalar(select(func.count()).select_from(User)) or 0,
+    }
+
+
+def make_settings(settings: Settings, **overrides: object) -> Settings:
+    if isinstance(overrides.get("SEED_ADMIN_PASSWORD"), str):
+        overrides["SEED_ADMIN_PASSWORD"] = SecretStr(str(overrides["SEED_ADMIN_PASSWORD"]))
+    return settings.model_copy(update=overrides)
+
+
+def test_reference_data_is_idempotent(empty_db: URL) -> None:
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        seed.seed_reference_data(session)
+        session.commit()
+        first = counts(session)
+        ids = {p.code: p.id for p in session.scalars(select(Product))}
+    with Session(engine) as session:
+        seed.seed_reference_data(session)
+        session.commit()
+        second = counts(session)
+        assert {p.code: p.id for p in session.scalars(select(Product))} == ids
+    engine.dispose()
+    assert first == second
+    assert first == {"products": 6, "parameters": 11, "components": 2, "users": 0}
+
+
+def test_catalog_content(empty_db: URL) -> None:
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        seed.seed_reference_data(session)
+        session.commit()
+        products = {p.code: p for p in session.scalars(select(Product))}
+        assert set(products) == SELLABLE_CODES | {"TABLE", "CHAIR"}
+        for code in SELLABLE_CODES:
+            product = products[code]
+            assert product.product_type == "SELLABLE"
+            assert product.inventor_template_id == code.lower().replace("_", "-")
+            assert product.inventor_template_version == "PLACEHOLDER-1"
+            assert product.description is not None
+            assert "PLACEHOLDER" in product.description
+            params = list(
+                session.scalars(select(ProductParameter).where(ProductParameter.product_id == product.id))
+            )
+            assert 2 <= len(params) <= 4
+            assert all("PLACEHOLDER" in p.display_name for p in params)
+        for code in ("TABLE", "CHAIR"):
+            assert products[code].product_type == "COMPONENT"
+            assert products[code].inventor_template_id is None
+            assert "PLACEHOLDER" in (products[code].description or "")
+        types = {p.data_type for p in session.scalars(select(ProductParameter))}
+        assert {"ENUM", "BOOLEAN", "NUMBER", "INTEGER"} <= types
+        width = session.scalar(
+            select(ProductParameter).where(
+                ProductParameter.product_id == products["INTERIOR_STUDY"].id,
+                ProductParameter.name == "table_width",
+            )
+        )
+        assert width is not None
+        assert (width.data_type, width.min_value, width.max_value, width.step_value, width.unit) == (
+            "NUMBER",
+            Decimal("800"),
+            Decimal("2000"),
+            Decimal("10"),
+            "mm",
+        )
+        assert (width.default_value, width.inventor_parameter_name) == (1200, "Table_Width")
+        components = list(session.scalars(select(ProductComponent)))
+        assert {(c.name, c.quantity_formula, c.parent_product_id) for c in components} == {
+            ("table", "1", products["INTERIOR_STUDY"].id),
+            ("chair", "1", products["INTERIOR_STUDY"].id),
+        }
+        assert {c.component_product_id for c in components} == {products["TABLE"].id, products["CHAIR"].id}
+        # Nothing beyond the catalog: no materials, operations, prices, rates.
+        for table in (
+            "materials",
+            "production_operations",
+            "material_prices",
+            "transport_rates",
+            "pricing_parameters",
+        ):
+            assert session.execute(text(f"SELECT count(*) FROM {table}")).scalar_one() == 0
+    engine.dispose()
+
+
+def test_seed_updates_changed_rows_instead_of_duplicating(empty_db: URL) -> None:
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        seed.seed_reference_data(session)
+        session.commit()
+        table = session.scalar(select(Product).where(Product.code == "TABLE"))
+        assert table is not None
+        table.name = "Edited by hand"
+        session.commit()
+        seed.seed_reference_data(session)
+        session.commit()
+        session.refresh(table)
+        assert table.name == "Table"
+        assert counts(session)["products"] == 6
+    engine.dispose()
+
+
+def test_sample_data_creates_admin_once(empty_db: URL, settings: Settings) -> None:
+    configured = make_settings(
+        settings, SEED_ADMIN_EMAIL=ADMIN_EMAIL, SEED_ADMIN_PASSWORD=ADMIN_PASSWORD, APP_ENV="development"
+    )
+    engine = create_engine(empty_db)
+    for _ in range(2):
+        with Session(engine) as session:
+            seed.run(session, configured)
+    with Session(engine) as session:
+        users = list(session.scalars(select(User)))
+        assert len(users) == 1
+        admin = users[0]
+        assert (admin.email, admin.role, admin.is_active) == (ADMIN_EMAIL, "ADMIN", True)
+        assert admin.password_hash != ADMIN_PASSWORD
+        assert passwords.verify_password(admin.password_hash, ADMIN_PASSWORD)
+        assert counts(session)["products"] == 6
+    engine.dispose()
+
+
+def test_existing_account_is_not_modified(empty_db: URL, settings: Settings) -> None:
+    configured = make_settings(
+        settings, SEED_ADMIN_EMAIL=ADMIN_EMAIL.upper(), SEED_ADMIN_PASSWORD=ADMIN_PASSWORD
+    )
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        session.add(
+            User(
+                name="Existing",
+                email=ADMIN_EMAIL,
+                password_hash=passwords.hash_password("another-long-password"),
+                role="CUSTOMER",
+            )
+        )
+        session.commit()
+        seed.run(session, configured)
+        user = session.scalars(select(User)).one()
+        assert user.role == "CUSTOMER"
+        assert passwords.verify_password(user.password_hash, "another-long-password")
+    engine.dispose()
+
+
+def test_no_admin_without_both_values(empty_db: URL, settings: Settings) -> None:
+    engine = create_engine(empty_db)
+    for overrides in ({"SEED_ADMIN_EMAIL": ADMIN_EMAIL}, {"SEED_ADMIN_PASSWORD": ADMIN_PASSWORD}, {}):
+        with Session(engine) as session:
+            seed.run(session, make_settings(settings, **overrides))
+            assert counts(session)["users"] == 0
+    engine.dispose()
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+def test_sample_data_does_not_run_outside_development_and_test(
+    empty_db: URL, settings: Settings, env: str
+) -> None:
+    configured = make_settings(
+        settings, APP_ENV=env, SEED_ADMIN_EMAIL=ADMIN_EMAIL, SEED_ADMIN_PASSWORD=ADMIN_PASSWORD
+    )
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        seed.run(session, configured)
+        assert counts(session)["users"] == 0
+        assert counts(session)["products"] == 6  # reference data still runs
+        with pytest.raises(seed.SeedError):
+            seed.seed_sample_data(session, configured)  # and cannot be forced
+    engine.dispose()
+
+
+@pytest.mark.parametrize("password", ["replace_me", "short"])
+def test_weak_admin_password_is_refused(empty_db: URL, settings: Settings, password: str) -> None:
+    configured = make_settings(settings, SEED_ADMIN_EMAIL=ADMIN_EMAIL, SEED_ADMIN_PASSWORD=password)
+    engine = create_engine(empty_db)
+    with Session(engine) as session, pytest.raises(seed.SeedError):
+        seed.run(session, configured)
+    engine.dispose()
+
+
+def run_cli(url: URL, extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("SEED_", "APP_", "DATABASE_"))}
+    env.update(
+        {
+            "APP_ENV": "test",
+            "APP_SECRET_KEY": "test-secret-not-for-production-use-only",
+            "APP_BASE_URL": "http://localhost:3000",
+            "CORS_ALLOWED_ORIGINS": "http://localhost:3000",
+            "DATABASE_URL": db_utils.render(url),
+            "EMAIL_HOST": "localhost",
+            "EMAIL_PORT": "1025",
+            "EMAIL_FROM": "quotations@example.invalid",
+            "CAD_WORKER_API_KEY": "test-worker-key",
+            **extra,
+        }
+    )
+    return subprocess.run(
+        [sys.executable, "-m", "scripts.seed"],
+        cwd=db_utils.REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=120,
+        check=False,
+    )
+
+
+def test_cli_runs_twice_without_duplicates(empty_db: URL) -> None:
+    extra = {"SEED_ADMIN_EMAIL": ADMIN_EMAIL, "SEED_ADMIN_PASSWORD": ADMIN_PASSWORD}
+    for _ in range(2):
+        result = run_cli(empty_db, extra)
+        assert result.returncode == 0, result.stderr
+        assert "Seed complete" in result.stdout
+        assert ADMIN_PASSWORD not in result.stdout + result.stderr
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        assert counts(session) == {"products": 6, "parameters": 11, "components": 2, "users": 1}
+    engine.dispose()
+
+
+def test_cli_fails_cleanly_with_a_weak_admin_password(empty_db: URL) -> None:
+    result = run_cli(empty_db, {"SEED_ADMIN_EMAIL": ADMIN_EMAIL, "SEED_ADMIN_PASSWORD": "short"})
+    assert result.returncode == 1
+    assert "SEED_ADMIN_PASSWORD" in result.stderr
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        assert counts(session)["products"] == 0  # one transaction: nothing was committed
+    engine.dispose()
