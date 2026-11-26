@@ -13,13 +13,18 @@ from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import CorrelationIdMiddleware
 from app.infrastructure.persistence import registry  # noqa: F401  (registers every table for foreign keys)
+from app.modules.admin import api as admin_api
 from app.modules.authentication import api as auth_api
 from app.modules.authentication.rate_limit import RateLimiter
 from app.modules.cad import api as cad_api
 from app.modules.cad import download_api
 from app.modules.configuration import api as configuration_api
+from app.modules.inventory import admin_api as inventory_admin_api
+from app.modules.materials import admin_api as materials_admin_api
 from app.modules.orders import api as orders_api
+from app.modules.production import admin_api as production_admin_api
 from app.modules.products import api as products_api
+from app.modules.quotations import admin_api as quotations_admin_api
 from app.modules.quotations import api as quotations_api
 from app.modules.users import api as users_api
 
@@ -55,6 +60,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(orders_api.confirmations_router, prefix=API_PREFIX)
     app.include_router(orders_api.orders_router, prefix=API_PREFIX)
     app.include_router(orders_api.admin_router, prefix=API_PREFIX)
+    # Admin API (role ADMIN only, tag "admin"): every router uses require_admin on every route.
+    for admin_router in (
+        admin_api.router,
+        materials_admin_api.router,
+        inventory_admin_api.router,
+        production_admin_api.router,
+        quotations_admin_api.router,
+    ):
+        app.include_router(admin_router, prefix=API_PREFIX)
     app.include_router(download_api.router, prefix=API_PREFIX)
     if settings.INTERNAL_API_ENABLED and settings.CAD_WORKER_ENABLED:
         # Worker-only routes under /internal. Absent (404) when switched off.

@@ -15,9 +15,10 @@ from sqlalchemy.orm import Session
 from app.modules.orders import repository
 from app.modules.orders.errors import OrderNotFoundError
 from app.modules.orders.models import Order
-from app.modules.orders.schemas import OrderPage, OrderResponse
+from app.modules.orders.schemas import AdminOrderPage, AdminOrderResponse, OrderPage, OrderResponse
 from app.modules.products import service as products_service
 from app.modules.quotations import service as quotations_service
+from app.modules.users import service as users_service
 from app.modules.users.models import User
 
 
@@ -50,6 +51,26 @@ def build_responses(session: Session, orders: list[Order]) -> list[OrderResponse
 
 def order_response(session: Session, order: Order) -> OrderResponse:
     return build_responses(session, [order])[0]
+
+
+def admin_responses(session: Session, orders: list[Order]) -> list[AdminOrderResponse]:
+    emails = users_service.emails_by_ids(session, {order.user_id for order in orders})
+    return [
+        AdminOrderResponse(**base.model_dump(), user_id=order.user_id, user_email=emails.get(order.user_id))
+        for order, base in zip(orders, build_responses(session, orders), strict=True)
+    ]
+
+
+def admin_list_page(session: Session, status: str | None, page: int, page_size: int) -> AdminOrderPage:
+    rows, total = repository.list_all(session, status, page, page_size)
+    return AdminOrderPage(items=admin_responses(session, rows), page=page, page_size=page_size, total=total)
+
+
+def admin_get_order(session: Session, order_id: uuid.UUID) -> AdminOrderResponse:
+    order = repository.get_by_id(session, order_id)
+    if order is None:
+        raise OrderNotFoundError()
+    return admin_responses(session, [order])[0]
 
 
 def get_owned_order(session: Session, user: User, order_id: uuid.UUID) -> OrderResponse:

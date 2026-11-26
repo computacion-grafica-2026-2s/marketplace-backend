@@ -46,6 +46,20 @@ class OrderResponse(BaseModel):
         )
 
 
+class AdminOrderResponse(OrderResponse):
+    """The order as an admin sees it: adds the customer id and email (no other personal data)."""
+
+    user_id: uuid.UUID
+    user_email: str | None
+
+
+class AdminOrderPage(BaseModel):
+    items: list[AdminOrderResponse]
+    page: int
+    page_size: int
+    total: int
+
+
 class OrderPage(BaseModel):
     items: list[OrderResponse]
     page: int

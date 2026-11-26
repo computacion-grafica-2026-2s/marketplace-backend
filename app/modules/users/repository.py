@@ -17,6 +17,14 @@ def get_by_email(session: Session, email: str) -> User | None:
     return session.scalar(select(User).where(func.lower(User.email) == email.lower()))
 
 
+def emails_by_ids(session: Session, user_ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
+    if not user_ids:
+        return {}
+    return {
+        row.id: row.email for row in session.execute(select(User.id, User.email).where(User.id.in_(user_ids)))
+    }
+
+
 def add(session: Session, user: User) -> User:
     session.add(user)
     session.flush()

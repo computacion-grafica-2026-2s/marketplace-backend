@@ -19,14 +19,13 @@ from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.clock import Clock
+from app.core.clock import Clock, get_clock
 from app.core.config import Settings
 from app.core.database import get_session
 from app.modules.authentication.dependencies import get_app_settings
 from app.modules.cad import service
 from app.modules.cad.errors import InvalidWorkerCredentialError
 from app.modules.cad.schemas import ClaimRequest, HeartbeatRequest, HeartbeatResponse, ResultResponse
-from app.modules.quotations.api import get_clock
 from app.modules.quotations.context import WorkflowContext
 
 _bearer = HTTPBearer(auto_error=False, description="Worker credential (CAD_WORKER_API_KEY)")
