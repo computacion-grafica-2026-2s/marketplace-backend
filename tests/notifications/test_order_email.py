@@ -128,9 +128,12 @@ def test_a_second_job_for_the_same_order_sends_nothing(
     duplicate = queue_order_email(factory, clock, order, key="order-email:manual-resend")
     assert email_worker.run_once() is True and email_worker.run_once() is True
     assert len(sender.sent) == 1 and len(sender.attempts) == 1
-    assert reload_job(session, first).status == "SUCCEEDED"
-    second = reload_job(session, duplicate)
-    assert (second.status, second.result) == ("SUCCEEDED", {"outcome": "ALREADY_SENT"})
+    # Which job runs first is not guaranteed (equal due times): one of them sends, the other finds the log.
+    outcomes = sorted(
+        (job.status, str((job.result or {}).get("outcome")))
+        for job in (reload_job(session, first), reload_job(session, duplicate))
+    )
+    assert outcomes == [("SUCCEEDED", "ALREADY_SENT"), ("SUCCEEDED", "SENT")]
     assert len(logs(session, order)) == 1
 
 

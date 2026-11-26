@@ -462,7 +462,7 @@ result has no attempt number); it would be applied to attempt 2. Workers should 
 `CLEANUP_TEMP_PDF` (`app/modules/cad/cleanup.py`, registered in the quotation worker): payload `{"temp_pdf_ref": "<ref>"}` deletes that file (a
 missing file is success, so a repeat is harmless; a reference that does not match the pattern fails the job without retry and is never used as a
 path). Payload `{"sweep": true}` removes files older than `CAD_PDF_RETENTION_HOURS` whatever the job states, and the worker queues it once per hour.
-The email task (B7) enqueues the per-file job after the provider accepted the message.
+The email worker (B7, see "Email") enqueues the per-file job after the provider accepted the message.
 
 ### Settings
 
@@ -485,6 +485,89 @@ Quotation `failure_reason` codes: `CAD_PAYLOAD_INVALID`, `CAD_GENERATION_FAILED`
 `MODEL_REBUILD_FAILED`, `INVALID_GEOMETRY`, `DRAWING_UPDATE_FAILED`, `EXPORT_FAILED`, `INVENTOR_UNAVAILABLE`, `TIMEOUT`, `INTERNAL`.
 
 Dependencies added to the runtime set: `python-multipart` (form and file parsing) and `jsonschema` (contract validation, moved from the dev group).
+
+## Email (task B7)
+
+Specification: `docs/phase3/03-cad-and-email-contracts.md` (section 4), `docs/adr/0002-email-sender-interface.md`, `docs/phase2/03-confirmation-and-reservation.md`.
+
+### Architecture
+
+| Part | Where |
+|---|---|
+| `EmailSender` protocol, `EmailMessage`, `Attachment`, `SendResult`, `SmtpEmailSender`, `FakeEmailSender` | `app/infrastructure/email/` |
+| Quotation handler (`SEND_QUOTATION_EMAIL`), order confirmation handler (`SEND_ORDER_CONFIRMATION_EMAIL`), rendering, Jinja2 templates (`templates/*.j2`, HTML autoescaped, plain text variant), `email_logs` access | `app/modules/notifications/` |
+| Confirmation tokens (`tokens.py`, table `confirmation_tokens`) | `app/modules/orders/` |
+| HMAC signing of download links | `app/core/signed_links.py` |
+| Download endpoint | `app/modules/cad/download_api.py`, `download.py` |
+| Worker process | `app/workers/email_worker.py` |
+
+No schema change. Business code depends on the `EmailSender` protocol only; tests use `FakeEmailSender`, development uses `SmtpEmailSender` against Mailpit.
+
+`SmtpEmailSender` uses `smtplib`: STARTTLS when `EMAIL_USE_STARTTLS=true`, login only when `EMAIL_USERNAME` is set, `EMAIL_TIMEOUT_SECONDS` on every socket operation. It never raises for a delivery problem and returns a `SendResult` instead. Retryable: timeouts, connection errors, disconnects, TLS errors, SMTP 4xx. Permanent: SMTP 5xx (also a 5xx greeting or a failed login), refused recipients, an invalid address or a header that cannot be built. The password is never logged and error text carries the exception class and SMTP code only.
+
+### Worker
+
+```bash
+uv run python -m app.workers.email_worker
+```
+
+It polls like the quotation worker (`WORKER_POLL_INTERVAL_SECONDS`), claims only `SEND_QUOTATION_EMAIL` and `SEND_ORDER_CONFIRMATION_EMAIL` (`worker_type` BACKEND) and stops after the current job on SIGTERM or SIGINT. The quotation worker never claims those two types, and the email worker never claims the others. Recovery of jobs stuck in `PROCESSING` is limited to the types of each worker, so the final hooks of one worker never act on the jobs of the other. `CLEANUP_TEMP_PDF` jobs run in the quotation worker, so both workers must run in production.
+
+### `SEND_QUOTATION_EMAIL`
+
+1. `SENT`, `ACCEPTED`, `EXPIRED`, `FAILED`: succeed, send nothing. Any status other than `SENDING_EMAIL`: non-retryable error, nothing sent.
+2. `expires_at` passed: quotation `EXPIRED` (state machine), live token revoked, PDF deleted, job succeeds, nothing sent.
+3. The PDF is read through the storage helper from `temp_pdf_ref`, validated against `^[a-f0-9]{32}\.pdf$` first (a path-like value is never used). The SHA-256 is verified when the payload has it. A missing, altered or invalid file gives a non-retryable error and quotation `FAILED` with `EMAIL_PDF_MISSING`.
+4. Short transaction (quotation row locked): revoke the live confirmation token, insert a new one. Exactly one live token exists at any time; each attempt issues its own.
+5. Rendering uses the quotation snapshot (`pricing_snapshot`, `assumptions_snapshot`, `configuration`, `destination`, stage durations) and `quotation_materials`, not live master data. Parameter display names come from the product definition when a parameter still exists, otherwise the raw name is shown.
+6. Delivery mode: `ATTACHMENT` when the PDF is at most `EMAIL_MAX_ATTACHMENT_BYTES`, otherwise `DOWNLOAD_LINK`.
+7. `email_logs` row `PENDING`, `EmailSender.send` with no transaction open, then `ACCEPTED` (provider message id, `accepted_at`) or `FAILED` (safe text) in a new transaction.
+8. On acceptance one transaction sets the quotation `SENT` (`sent_at`) and enqueues `CLEANUP_TEMP_PDF` (`cleanup:{quotation_id}:{run}`, payload `{temp_pdf_ref}`). The cleanup tolerates a missing file.
+9. Retryable failure: the job returns to `PENDING` with backoff (6 attempts, 1 minute doubling to 1 hour) and the PDF stays. When the queue marks the job `DEAD` its final hook sets the quotation `FAILED` with `EMAIL_DELIVERY_FAILED`. A permanent failure sets that state at once.
+
+Only `status`, `sent_at`, `failure_reason` and `completed_at` of the quotation are written. Delivery is at least once: if the process dies after the provider accepted the message and before `ACCEPTED` is stored, the retry sends again with a new token and revokes the earlier one. When an `ACCEPTED` log of the quotation already exists, the handler sends nothing and only completes step 8.
+
+`SEND_ORDER_CONFIRMATION_EMAIL` loads the order (id from the job's `order_id` or payload), the quotation snapshot and the user, and sends a short text and HTML message (order id, product, confirmed date, delivery estimate with the disclaimer, link `APP_BASE_URL/orders/{order_id}`), logged with `message_type` `ORDER_CONFIRMATION`. It sends nothing when an `ACCEPTED` log exists for the order. Retry behavior is the same; a permanent failure or `DEAD` leaves the order unchanged. Orders are created in a later task, so the tests insert them directly.
+
+### Confirmation token handling
+
+`secrets.token_urlsafe(32)` (256 bits). Only the SHA-256 digest (bytes) is stored in `confirmation_tokens.token_hash`; its `expires_at` equals the quotation's. The raw token exists in memory, in the email body and in the link only. A partial unique index allows one live token per quotation. Revoked tokens stay in the table (`revoked_at`). Never logged: raw token, confirm link, download signature, SMTP credentials, recipient address in job errors, email bodies.
+
+### Download endpoint
+
+`GET /api/v1/downloads/quotations/{quotation_id}/pdf?expires=<unix seconds>&signature=<hex>` has no authentication header; the signature is the credential. `signature` is `HMAC-SHA256(APP_SECRET_KEY, "quotation-pdf:v1:{quotation_id}:{expires}")`, compared in constant time. It serves the PDF (`application/pdf`, `Cache-Control: no-store`, `attachment`) while the link is valid, the quotation is `SENT` and the file still exists. Everything else (bad or missing signature, expired link, unknown quotation, wrong status, missing file) is the same 404 `NOT_FOUND`. The file is found through the `temp_pdf_ref` of the quotation's email job, never through a path from the request. In download mode the cleanup job is scheduled for when the link expires (`DOWNLOAD_LINK_TTL_MINUTES`), so the link works for its whole lifetime. The link host is `API_PUBLIC_URL` (falls back to `APP_BASE_URL`).
+
+### Settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_FROM` | see `.env.example` | SMTP server and sender address |
+| `EMAIL_USERNAME`, `EMAIL_PASSWORD` | empty | Login happens only when the username is set |
+| `EMAIL_USE_STARTTLS` | `false` | Upgrade the connection with STARTTLS |
+| `EMAIL_TIMEOUT_SECONDS` | `30` | Socket timeout |
+| `EMAIL_MAX_ATTACHMENT_BYTES` | `10485760` | Larger PDFs are sent as a download link |
+| `DOWNLOAD_LINK_TTL_MINUTES` | `60` | Lifetime of the signed link |
+| `API_PUBLIC_URL` | empty | Public origin of this API for the download link |
+
+### Codes added by this task
+
+Quotation `failure_reason`: `EMAIL_PDF_MISSING`, `EMAIL_DELIVERY_FAILED`. No new HTTP error codes: the download endpoint answers the existing `NOT_FOUND` (404).
+
+### Manual check with Mailpit
+
+Needs PostgreSQL and Docker. Use a development `.env` (see `.env.example`) with `EMAIL_HOST=127.0.0.1`, `EMAIL_PORT=1025` and a real `CAD_WORKER_API_KEY`.
+
+```bash
+docker run -d --name mailpit -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 axllent/mailpit
+uv run alembic upgrade head && uv run python -m scripts.seed
+uv run uvicorn --factory app.main:create_app --no-access-log &
+# creates a customer and a quotation, runs the calculation, then acts as the CAD worker over the internal HTTP API
+uv run python -m scripts.dev_prepare_quotation_email --email customer@example.com
+uv run python -m app.workers.email_worker      # sends the email; stop with Ctrl+C
+uv run python -m app.workers.quotation_worker  # optional: runs CLEANUP_TEMP_PDF and deletes the PDF
+```
+
+Open <http://localhost:8025>: the message has the PDF attached and a "Confirm order" link. `--pdf-extra-bytes N` pads the PDF so that, with a small `EMAIL_MAX_ATTACHMENT_BYTES`, the download-link mode can be tried. Remove the container afterwards (`docker rm -f mailpit`).
 
 ## Seed data: master data
 
@@ -520,7 +603,7 @@ app/
                            quotations orders inventory cad notifications
                            (models.py; auth, users, products and configuration also have api, schemas, service, repository or domain)
   infrastructure/          persistence (base, registry), job_queue (jobs model), email, inventor
-  workers/                 quotation_worker.py (more entry points in later tasks)
+  workers/                 quotation_worker.py, email_worker.py (more entry points in later tasks)
 migrations/                Alembic environment and revisions
 tests/
 ```
@@ -540,4 +623,4 @@ return a generic `INTERNAL_ERROR` and are logged server-side only.
 
 ## Not yet implemented
 
-Password recovery, order endpoints, admin endpoints, the CAD worker itself (task C1), email sending (task B7), a rate limit for quotation creation (10 per hour per user in the API summary, not part of B5), customer cancel and admin recalculation of quotations.
+Password recovery, order endpoints, admin endpoints, the CAD worker itself (task C1), a rate limit for quotation creation (10 per hour per user in the API summary, not part of B5), customer cancel and admin recalculation of quotations.
