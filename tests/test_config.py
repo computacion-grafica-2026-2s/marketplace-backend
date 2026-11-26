@@ -41,6 +41,70 @@ def test_env_example_declares_every_setting_and_loads(
     assert loaded.APP_ENV == "development"
 
 
+STRONG = "k" * 32
+
+
+def _production_env(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None:
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("APP_SECRET_KEY", overrides.get("APP_SECRET_KEY", STRONG))
+    monkeypatch.setenv("CAD_WORKER_API_KEY", overrides.get("CAD_WORKER_API_KEY", STRONG))
+
+
+def test_production_accepts_strong_secrets(monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]) -> None:
+    _production_env(monkeypatch)
+    assert Settings(_env_file=None).APP_ENV == "production"
+
+
+@pytest.mark.parametrize("name", ["APP_SECRET_KEY", "CAD_WORKER_API_KEY"])
+@pytest.mark.parametrize("value", ["replace_me", "REPLACE_ME", "Replace_Me", "k" * 31, "short"])
+def test_production_rejects_placeholder_or_short_secrets(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str], name: str, value: str
+) -> None:
+    _production_env(monkeypatch, **{name: value})
+    with pytest.raises(ValidationError) as excinfo:
+        Settings(_env_file=None)
+    message = format_validation_error(excinfo.value)
+    assert name in message
+    if len(value) > 11:
+        assert value not in message
+
+
+@pytest.mark.parametrize("env", ["development", "test", "staging"])
+def test_placeholder_secrets_are_accepted_outside_production(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str], env: str
+) -> None:
+    monkeypatch.setenv("APP_ENV", env)
+    monkeypatch.setenv("APP_SECRET_KEY", "replace_me")
+    monkeypatch.setenv("CAD_WORKER_API_KEY", "replace_me")
+    assert env == Settings(_env_file=None).APP_ENV
+
+
+def test_production_with_placeholder_stops_startup(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]
+) -> None:
+    _production_env(monkeypatch, APP_SECRET_KEY="replace_me")
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(SettingsError) as excinfo:
+            get_settings()
+    finally:
+        get_settings.cache_clear()
+    assert "APP_SECRET_KEY" in str(excinfo.value)
+    assert "replace_me" not in str(excinfo.value)
+
+
+def test_shortfall_policy_accepts_only_reject(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]
+) -> None:
+    monkeypatch.setenv("CONFIRMATION_SHORTFALL_POLICY", "REJECT")
+    assert Settings(_env_file=None).CONFIRMATION_SHORTFALL_POLICY == "REJECT"
+    for value in ("PARTIAL", "reject", "ALLOW", "x"):
+        monkeypatch.setenv("CONFIRMATION_SHORTFALL_POLICY", value)
+        with pytest.raises(ValidationError) as excinfo:
+            Settings(_env_file=None)
+        assert "CONFIRMATION_SHORTFALL_POLICY" in format_validation_error(excinfo.value)
+
+
 def test_csv_lists_are_split(monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]) -> None:
     monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "http://a.example, http://b.example")
     monkeypatch.setenv("WORKING_DAYS", "MON,WED")

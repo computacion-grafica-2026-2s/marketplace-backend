@@ -12,6 +12,9 @@ from app.core.config import Settings, load_settings_or_exit
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import CorrelationIdMiddleware
+from app.modules.authentication import api as auth_api
+from app.modules.authentication.rate_limit import RateLimiter
+from app.modules.users import api as users_api
 
 API_PREFIX = "/api/v1"
 
@@ -22,6 +25,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Marketplace API", version="0.1.0", docs_url="/docs", openapi_url="/openapi.json")
     app.state.settings = settings
+    app.state.rate_limiter = RateLimiter()  # in-process, single-process only (see rate_limit.py)
 
     app.add_middleware(
         CORSMiddleware,
@@ -35,4 +39,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     register_exception_handlers(app)
     app.include_router(health.router, prefix=API_PREFIX)
+    app.include_router(auth_api.router, prefix=API_PREFIX)
+    app.include_router(users_api.router, prefix=API_PREFIX)
     return app

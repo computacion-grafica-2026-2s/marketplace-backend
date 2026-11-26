@@ -10,9 +10,11 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import AnyHttpUrl, Field, SecretStr, ValidationError, field_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+PLACEHOLDER_SECRET = "replace_me"
+MIN_PRODUCTION_SECRET_LENGTH = 32
 WEEKDAY_CODES = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
 
 
@@ -63,7 +65,7 @@ class Settings(BaseSettings):
     QUOTATION_VALIDITY_DAYS: int = Field(default=7, gt=0)
     DEFAULT_CURRENCY: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
     WORKING_DAYS: Annotated[list[str], NoDecode] = ["MON", "TUE", "WED", "THU", "FRI"]
-    CONFIRMATION_SHORTFALL_POLICY: str = Field(default="REJECT", min_length=1)
+    CONFIRMATION_SHORTFALL_POLICY: Literal["REJECT"] = "REJECT"
     CONFIRMATION_REQUIRES_REVIEW: bool = False
 
     # Development only: create an admin on seed
@@ -84,6 +86,20 @@ class Settings(BaseSettings):
     @classmethod
     def _empty_secret_to_none(cls, value: object) -> object:
         return None if value == "" else value
+
+    @field_validator("APP_SECRET_KEY", "CAD_WORKER_API_KEY")
+    @classmethod
+    def _production_secrets_are_strong(cls, value: SecretStr, info: ValidationInfo) -> SecretStr:
+        """In production a secret may not be the placeholder and needs at least 32 characters."""
+        if info.data.get("APP_ENV") == "production":
+            secret = value.get_secret_value()
+            if secret.strip().lower() == PLACEHOLDER_SECRET:
+                raise ValueError("must not be the placeholder value in production")
+            if len(secret) < MIN_PRODUCTION_SECRET_LENGTH:
+                raise ValueError(
+                    f"must have at least {MIN_PRODUCTION_SECRET_LENGTH} characters in production"
+                )
+        return value
 
     @field_validator("DATABASE_URL")
     @classmethod

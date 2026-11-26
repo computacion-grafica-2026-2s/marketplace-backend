@@ -18,7 +18,7 @@ from tests import db_utils
 # Settings used by tests. Never real credentials.
 TEST_ENV: dict[str, str] = {
     "APP_ENV": "test",
-    "APP_SECRET_KEY": "test-secret-not-for-production",
+    "APP_SECRET_KEY": "test-secret-not-for-production-use-only",
     "APP_BASE_URL": "http://localhost:3000",
     "CORS_ALLOWED_ORIGINS": "http://localhost:3000",
     "DATABASE_URL": "postgresql+psycopg://user:pw@127.0.0.1:1/none",
