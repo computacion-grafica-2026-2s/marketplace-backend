@@ -5,10 +5,10 @@ datastore (it also holds the job queue). This repository owns the database schem
 the contract schemas. The design documents live in the platform repository
 (`marketplace-platform`, folder `docs/`).
 
-Status: foundation (task B1), authentication (task B2), catalog and configuration (task B3), the planning engine (task B4) and the quotation workflow with the job queue (task B5). It contains the project layout,
+Status: foundation (task B1), authentication (task B2), catalog and configuration (task B3), the planning engine (task B4), the quotation workflow with the job queue (task B5) and the CAD coordination endpoints (task B6). It contains the project layout,
 settings, database session, models for all 21 tables, the initial migration, `/api/v1/health` and
 `/api/v1/health/ready`, the error envelope, correlation ids, JSON logging, Dockerfile and CI, and
-the `/api/v1/auth/*` endpoints, the `/api/v1/products*` endpoints, the `/api/v1/quotations*` endpoints, the quotation worker and the seed script.
+the `/api/v1/auth/*` endpoints, the `/api/v1/products*` endpoints, the `/api/v1/quotations*` endpoints, the quotation worker, the internal CAD API under `/api/v1/internal/cad/*` and the seed script.
 
 ## Stack
 
@@ -105,6 +105,7 @@ What is covered:
 - `tests/production/`: the planning engine. Pure tests need no database (formula, validator G1 to G12,
   requirements E1 to E6, scheduling scenarios 1 to 14, hypothesis properties, calendar, purity and
   import-linter). `test_repository.py` needs PostgreSQL (placeholder table and chair rows).
+- `tests/cad/`: the CAD coordination endpoints (credential and switches, claim and contract negotiation, concurrent claims, heartbeat, lock timeout recovery, result validation and storage, idempotency, failures, orphan cleanup, full flow). It reuses the template database fixtures of `tests/quotations/conftest.py`.
 - `tests/quotations/`: the quotation workflow. `test_pricing.py` and `test_state_machine.py` are pure. The rest needs PostgreSQL and clones a migrated and seeded template database per test (`CREATE DATABASE ... TEMPLATE`): `test_job_queue.py` (enqueue, claim, backoff, DEAD, recovery, threads that race for jobs), `test_calculation.py` (table and chair scenario, snapshots, failure paths, retries, crash recovery), `test_quotation_api.py` (endpoints, atomic creation, idempotency key, ownership, end to end), `test_worker.py` (routing, periodic expiry, main loop, a real worker process stopped with SIGTERM), `test_seed_master_data.py` (sample master data).
 
 When the platform's `schema.sql` changes, copy it over `tests/reference/schema.sql` and add a new
@@ -303,7 +304,7 @@ conflict). Keys are 1 to 200 printable characters (else 422) and are scoped to t
 | `claim_next(...)` | One `PENDING` job of the worker's `worker_type` and supported job types with `available_at <= now`, oldest first, `FOR UPDATE SKIP LOCKED`. Sets `PROCESSING`, `attempts + 1`, `locked_at`, `locked_by` and commits at once. The handler runs outside that transaction. |
 | `mark_succeeded` / `mark_failed` | New transaction after the work. They act only while the job is still `PROCESSING`, locked by the same worker with the same attempt number; a worker whose job was recovered cannot overwrite the new run (`LOST`). |
 | Failures | Retryable: `PENDING` again with `available_at = now + min(cap, base * 2^(attempt-1))` plus 0 to 10 percent jitter. Attempts used up: `DEAD`. `NonRetryableJobError`: `FAILED` at once. An optional hook runs in the same transaction when a job becomes final, and updates the parent row. |
-| `recover_stuck` | `PROCESSING` jobs with `locked_at` older than the lock timeout go back to `PENDING` (lock cleared) or to `DEAD` when attempts are used up. Lock timeout: `JOB_LOCK_TIMEOUT_SECONDS` (default 600) for the backend worker; the policy value for CAD jobs is 30 minutes (`CAD_LOCK_TIMEOUT`). |
+| `recover_stuck` | `PROCESSING` jobs with `locked_at` older than the lock timeout go back to `PENDING` (lock cleared) or to `DEAD` when attempts are used up. Lock timeout per worker type: `JOB_LOCK_TIMEOUT_SECONDS` (default 600) for `BACKEND` jobs, `CAD_JOB_LOCK_TIMEOUT_SECONDS` (default 1800) for `CAD` jobs. The quotation worker runs both recoveries. |
 | Time | Every function takes `now` (the workers take a `clock`), nothing sleeps in tests. |
 
 Retry settings per job type (`policy.py`, from the policy document): `CALCULATE_QUOTATION` 3 attempts, 30 s base,
@@ -319,10 +320,12 @@ uv run python -m app.workers.quotation_worker
 ```
 
 Needs the normal settings. Several processes can run side by side. Job types: `CALCULATE_QUOTATION`,
-`EXPIRE_QUOTATIONS` and `CLEANUP_TEMP_PDF` (a stub that logs and succeeds; the real handler comes with the email task
-through `QuotationWorker.register(job_type, handler, on_final=None)`). Each loop: enqueue the expiry job when the
-current 5-minute bucket is new (key `expire:{epoch // 300}`, so any number of workers queue it once), recover stuck
-jobs every 30 seconds, claim and run one job, and wait `WORKER_POLL_INTERVAL_SECONDS` (default 2) only when no job
+`EXPIRE_QUOTATIONS` and `CLEANUP_TEMP_PDF` (real handler of task B6, see "CAD coordination"; more handlers through
+`QuotationWorker.register(job_type, handler, on_final=None)`). Each loop: enqueue the expiry job when the
+current 5-minute bucket is new (key `expire:{epoch // 300}`, so any number of workers queue it once), enqueue the hourly
+orphan sweep of the temporary PDF directory (`CLEANUP_TEMP_PDF`, payload `{"sweep": true}`, key `cleanup-sweep:{epoch // 3600}`),
+recover stuck jobs every 30 seconds (`BACKEND` jobs with `JOB_LOCK_TIMEOUT_SECONDS`, `CAD` jobs with `CAD_JOB_LOCK_TIMEOUT_SECONDS`;
+a CAD job out of attempts becomes `DEAD` and fails its quotation with `CAD_GENERATION_FAILED`), claim and run one job, and wait `WORKER_POLL_INTERVAL_SECONDS` (default 2) only when no job
 was due. SIGTERM and SIGINT stop it after the current job (exit code 0). Settings: `WORKER_POLL_INTERVAL_SECONDS`,
 `JOB_LOCK_TIMEOUT_SECONDS` (see `.env.example`). `EXPIRE_QUOTATIONS` moves `SENT` and `SENDING_EMAIL` quotations past
 `expires_at` to `EXPIRED` through the state machine (revoking confirmation tokens comes with the orders task).
@@ -375,6 +378,113 @@ A missing or zero pricing parameter counts as 0 and sets `pricing_configured = f
 transport price, listed as `transport_price` under `unconfigured`). A missing material price fails the calculation with
 `MATERIAL_PRICE_MISSING` (never treated as 0). The snapshot stores the lines, every parameter value with its
 `effective_from`, every material price used, labor days and rates, currency, rounding rule and `pricing-v1-proposal`.
+
+## CAD coordination (task B6)
+
+The CAD worker (mock or real Inventor, task C1) talks to the backend through the internal HTTP API, not through the
+database. Specification: `docs/phase3/03-cad-and-email-contracts.md` and `docs/phase3/04-reliability-and-security-policy.md`.
+Code: `app/modules/cad/` (`api.py`, `service.py`, `storage.py`, `cleanup.py`, `contract.py`, `contract/*.schema.json`).
+
+### Access
+
+- Prefix `/api/v1/internal/cad`. Only the bearer credential `CAD_WORKER_API_KEY` is accepted (dependency `require_cad_worker`,
+  compared with `hmac.compare_digest` on SHA-256 digests). A missing or wrong value, and any browser JWT, give 401
+  `INVALID_WORKER_CREDENTIAL`. The credential is also checked before the request body is read, so an unauthenticated client
+  cannot make the server parse an upload. The key is never logged or echoed.
+- `INTERNAL_API_ENABLED=false` or `CAD_WORKER_ENABLED=false` removes the routes (404, not in `/openapi.json`). The default is `true`
+  in every environment: the credential is the protection, restrict `/api/v1/internal/` by network at the reverse proxy as well.
+
+### Endpoints
+
+| Endpoint | Behavior |
+|---|---|
+| `POST /jobs/claim` | Body `{worker_id, supported_contract_versions: ["1.0", ...]}` (unknown fields give 422). 200 with the stored `cad-job` payload, or 204. Claims the oldest due `GENERATE_CAD_PDF` job (`worker_type` CAD, `FOR UPDATE SKIP LOCKED`) whose `contract_version` has the same MAJOR as one of the worker's versions. |
+| `POST /jobs/{job_id}/heartbeat` | Body `{worker_id}`. Sets `locked_at` to now while the job is `PROCESSING` and locked by that worker. 200 `{job_id, lock_expires_at}`. Another worker, or a job that is not `PROCESSING`: 409 `CAD_LOCK_NOT_HELD`. Unknown job (or not a CAD job): 404. |
+| `POST /jobs/{job_id}/result` | `multipart/form-data`: text part `result` (JSON of `cad-result.schema.json`) and file part `pdf` (required when `success` is true, forbidden otherwise). 200 `{job_id, job_status, status}` where `status` is `RECORDED` or `DUPLICATE`. |
+
+Claim order (decision): the job claim and the quotation transition `GENERATING_CAD` to `GENERATING_PDF` happen in ONE transaction
+(`claim_in_session` in the queue module). If the quotation step fails, the claim rolls back and the job stays `PENDING`, so no
+worker holds a job it was never told about. A requeued job (retryable failure, lock timeout) finds the quotation already in
+`GENERATING_PDF`, which is accepted. The stored payload is validated against `cad-job.schema.json` before it is returned (it must
+also carry the job's own id and quotation id). An invalid payload fails the job without retry and the quotation with
+`CAD_PAYLOAD_INVALID`, then the next job is tried. A job whose quotation is not waiting for CAD output (for example `EXPIRED`) is
+failed and skipped; the quotation is left alone.
+
+Contract negotiation: the MAJOR of the job's `contract_version` must match one of `supported_contract_versions` (minor numbers may
+differ). The filter is part of the claim query, so a job with an unsupported MAJOR stays `PENDING` and does not block compatible jobs behind
+it. If only such jobs are waiting the answer is 204 and a warning is logged (`cad jobs wait but none has a contract version this worker supports`).
+
+### Result handling
+
+Order of the checks: credential, path and result JSON (422 `VALIDATION_FAILED`, details name the field and the violated rule, never the value),
+`result.job_id` equals the path id (422), `pdf` part present exactly when `success` is true (422), job exists and is a CAD job (404 `NOT_FOUND`),
+job state (below), then for a success the PDF: more than `CAD_MAX_PDF_BYTES` gives 413 `CAD_PDF_TOO_LARGE`; declared `size_bytes` or `sha256`
+different from the upload, or bytes that do not start with `%PDF-`, give 422 `CAD_PDF_INVALID`.
+
+The result endpoint has no `worker_id`, so the claim is identified by the job id: the job must be `PROCESSING`. (A different
+`metadata.worker_id` than the claim's only logs a warning.) A result for a `PENDING` job gives 409 `CAD_JOB_NOT_CLAIMED`.
+
+| Result | Effect |
+|---|---|
+| Success | The PDF is written first (below). Then ONE transaction: job `SUCCEEDED` with `result {temp_pdf_ref, pdf_sha256, size_bytes, pdf_retention_until}`, quotation `GENERATING_PDF` to `SENDING_EMAIL`, and `SEND_QUOTATION_EMAIL` queued (`BACKEND`, key `email:{quotation_id}:{run}` with `run` from the CAD job key, payload validated against `send-quotation-email-job.schema.json`, `pdf_retention_until` = now + `CAD_PDF_RETENTION_HOURS`). If the transaction fails, the file is deleted again. If the quotation is no longer `GENERATING_PDF`: job `FAILED`, file deleted, 409 `CAD_QUOTATION_STATE_INVALID`. |
+| Failure, `retryable: true` | `mark_failed(retryable=True)`: job back to `PENDING` with backoff (1 min base, 10 min cap, doubling, plus 0 to 10 percent jitter). After the third attempt the job is `DEAD` and the quotation `FAILED` with `CAD_GENERATION_FAILED`. |
+| Failure, `retryable: false` | Job `FAILED` and quotation `FAILED` with `failure_reason` `CAD_<category>` (for example `CAD_INVALID_GEOMETRY`). The category is a fixed enum of the schema. |
+
+`error.message` is stored only in the job's `last_error` (as `<category>: <message>`, control characters replaced by spaces, at most 1000
+characters). It never reaches `quotations.failure_reason` or any customer endpoint.
+
+Idempotency (key: job id):
+
+| Situation | Answer |
+|---|---|
+| Same success again for a `SUCCEEDED` job (same `pdf.sha256`) | 200 `DUPLICATE`, no second file, no second email job |
+| Same failure again (same category and `retryable`) for a final job, or for a job waiting for its next attempt | 200 `DUPLICATE` |
+| Any other result for a finished job (success vs failure, other hash or category) | 409 `CAD_RESULT_CONFLICT` |
+| Failure repeated for a `PENDING` job that was NOT a recorded retry of that attempt | 409 `CAD_JOB_NOT_CLAIMED` |
+| Concurrent identical uploads | One transaction wins (row lock), the others delete their file and answer `DUPLICATE` |
+
+Limit: a duplicate failure of attempt 1 that arrives AFTER attempt 2 was claimed cannot be told apart from a result of attempt 2 (the
+result has no attempt number); it would be applied to attempt 2. Workers should not resend a result after a successful 200.
+
+### Temporary PDF storage (`app/modules/cad/storage.py`)
+
+- Directory `CAD_TEMP_DIRECTORY` (created with mode 0700 when missing). Never served over HTTP, never in a public path.
+- `store_pdf(directory, content)` returns the reference: `secrets.token_hex(16)` + `.pdf`, matching `^[a-f0-9]{32}\.pdf$`. File mode 0600 (set
+  with `fchmod`, so a permissive umask does not matter). The bytes go to a hidden `.<hex>.tmp` file (created with `O_EXCL | O_NOFOLLOW`),
+  are flushed and then moved with `os.replace`, so a reader never sees a partial file. Nothing from the request (job id, multipart file name,
+  result fields) is used in a name or path.
+- `delete_pdf(directory, ref)`: validates the reference first (a bad one raises `ValueError`), removes regular files only, a missing file is `False`.
+  `cleanup_orphans(directory, older_than)`: removes regular files that match the pattern and whose modification time is before `older_than`
+  (plus hidden `.<hex>.tmp` leftovers of an interrupted write); symbolic links, directories and every other name are ignored, links are never followed.
+- Upload size: `CAD_MAX_PDF_BYTES` is enforced while reading the file part. The ASGI server and the multipart parser still receive the body first
+  (Starlette spools large uploads to disk), so also set a request body limit at the reverse proxy for `/api/v1/internal/`.
+
+`CLEANUP_TEMP_PDF` (`app/modules/cad/cleanup.py`, registered in the quotation worker): payload `{"temp_pdf_ref": "<ref>"}` deletes that file (a
+missing file is success, so a repeat is harmless; a reference that does not match the pattern fails the job without retry and is never used as a
+path). Payload `{"sweep": true}` removes files older than `CAD_PDF_RETENTION_HOURS` whatever the job states, and the worker queues it once per hour.
+The email task (B7) enqueues the per-file job after the provider accepted the message.
+
+### Settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `INTERNAL_API_ENABLED` | `true` | `false` hides `/api/v1/internal/cad/*` (404) |
+| `CAD_WORKER_ENABLED` | `true` | `false` also hides the internal routes |
+| `CAD_WORKER_API_KEY` | required | Worker bearer credential (at least 32 characters and not `replace_me` in production) |
+| `CAD_JOB_LOCK_TIMEOUT_SECONDS` | `1800` | A `PROCESSING` CAD job without heartbeat longer than this returns to `PENDING` |
+| `CAD_MAX_PDF_BYTES` | `10485760` | Largest accepted PDF (413 above) |
+| `CAD_TEMP_DIRECTORY` | `/var/lib/marketplace/tmp` | Where PDFs are stored |
+| `CAD_PDF_RETENTION_HOURS` | `24` | `pdf_retention_until` of the email job and the age limit of the sweep |
+| `CAD_CONTRACT_VERSION` | `1.0` | Version written into new CAD job payloads (`MAJOR.MINOR`) |
+
+### Error codes added by this task
+
+`INVALID_WORKER_CREDENTIAL` (401), `CAD_LOCK_NOT_HELD` (409), `CAD_JOB_NOT_CLAIMED` (409), `CAD_RESULT_CONFLICT` (409), `CAD_QUOTATION_STATE_INVALID` (409),
+`CAD_PDF_INVALID` (422), `CAD_PDF_TOO_LARGE` (413). Result documents that break the schema use the standard `VALIDATION_FAILED` (422).
+Quotation `failure_reason` codes: `CAD_PAYLOAD_INVALID`, `CAD_GENERATION_FAILED` and `CAD_<category>` with `UNKNOWN_TEMPLATE`, `INVALID_PARAMETER`,
+`MODEL_REBUILD_FAILED`, `INVALID_GEOMETRY`, `DRAWING_UPDATE_FAILED`, `EXPORT_FAILED`, `INVENTOR_UNAVAILABLE`, `TIMEOUT`, `INTERNAL`.
+
+Dependencies added to the runtime set: `python-multipart` (form and file parsing) and `jsonschema` (contract validation, moved from the dev group).
 
 ## Seed data: master data
 
@@ -430,4 +540,4 @@ return a generic `INTERNAL_ERROR` and are logged server-side only.
 
 ## Not yet implemented
 
-Password recovery, order endpoints, admin endpoints, the CAD coordination endpoints and worker, email sending and the real `CLEANUP_TEMP_PDF` handler, a rate limit for quotation creation (10 per hour per user in the API summary, not part of B5), customer cancel and admin recalculation of quotations.
+Password recovery, order endpoints, admin endpoints, the CAD worker itself (task C1), email sending (task B7), a rate limit for quotation creation (10 per hour per user in the API summary, not part of B5), customer cancel and admin recalculation of quotations.
