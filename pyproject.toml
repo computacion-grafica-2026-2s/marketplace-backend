@@ -21,6 +21,8 @@ dev = [
     "httpx==0.28.1",
     "ruff==0.17.6",
     "mypy==2.4.1",
+    "jsonschema==4.26.0",
+    "types-jsonschema==4.26.0.20261006",
 ]
 
 [tool.pytest.ini_options]
@@ -38,7 +40,7 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["app", "tests", "migrations"]
+files = ["app", "tests", "migrations", "scripts"]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]

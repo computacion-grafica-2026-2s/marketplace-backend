@@ -15,6 +15,7 @@ RUN uv sync --frozen --no-dev
 COPY alembic.ini ./
 COPY app ./app
 COPY migrations ./migrations
+COPY scripts ./scripts
 
 RUN useradd --system --uid 10001 --no-create-home app \
     && mkdir -p /var/lib/marketplace/tmp \

@@ -5,10 +5,10 @@ datastore (it also holds the job queue). This repository owns the database schem
 the contract schemas. The design documents live in the platform repository
 (`marketplace-platform`, folder `docs/`).
 
-Status: foundation (task B1) plus authentication (task B2). It contains the project layout,
+Status: foundation (task B1), authentication (task B2) plus catalog and configuration (task B3). It contains the project layout,
 settings, database session, models for all 21 tables, the initial migration, `/api/v1/health` and
 `/api/v1/health/ready`, the error envelope, correlation ids, JSON logging, Dockerfile and CI, and
-the `/api/v1/auth/*` endpoints. There is no business endpoint yet.
+the `/api/v1/auth/*` endpoints, the `/api/v1/products*` endpoints and the seed script.
 
 ## Stack
 
@@ -95,6 +95,12 @@ What is covered:
 - `tests/test_config.py`, `tests/test_health_and_errors.py`: settings (including the production secret rules), startup failure without
   `DATABASE_URL`, health endpoints, error envelope, correlation ids and log hygiene.
 
+- `tests/test_configuration_domain.py`: the pure validation rules (every error code, decimal
+  normalization, canonical JSON) and the CAD parameter mapping validated against
+  `tests/contract/cad-job.schema.json` (copy of the platform schema, source commit in
+  `tests/contract/README.md`).
+- `tests/test_catalog_api.py`: the product endpoints on a seeded database. `tests/test_seed.py`: seed
+  idempotency (also through `python -m scripts.seed` run twice), reference versus sample data, admin.
 When the platform's `schema.sql` changes, copy it over `tests/reference/schema.sql` and add a new
 migration revision.
 
@@ -127,6 +133,34 @@ Design:
 
 TODO (not implemented, documented later item): password recovery (single-use token, 30 minutes, stored hashed, generic response that does not reveal whether the email exists). It needs the email sender and probably a table for reset tokens.
 
+## Catalog and configuration
+Endpoints (prefix `/api/v1`, any authenticated user, `require_user`):
+| Endpoint | Notes |
+|---|---|
+| `GET /products` | Active `SELLABLE` products only (`id, code, name, description, category, image_reference`), ordered by name. |
+| `GET /products/{id}` | Same shape. Inactive, `COMPONENT` and unknown ids all give 404 `NOT_FOUND`. Template ids are never returned. |
+| `GET /products/{id}/parameters` | Parameter definitions ordered by `display_order`. |
+| `POST /products/{id}/validate-configuration` | Body `{"configuration": {name: value}}` (other body fields give 422). Always 200 for a well-formed request: `{valid, normalized_configuration, errors: [{parameter, code, message}]}`. `normalized_configuration` is null when invalid. Nothing is persisted. |
+Error codes per parameter (one per parameter, plus one `UNKNOWN_PARAMETER` per extra key): `REQUIRED`,
+`OUT_OF_RANGE`, `NOT_IN_STEP`, `NOT_INTEGER`, `INVALID_OPTION`, `WRONG_TYPE`, `UNKNOWN_PARAMETER`.
+Check order for numbers: type, integer, range, step. Steps count from `min_value` (from 0 when there is none).
+A required parameter that is missing is `REQUIRED` even if it has a default; an optional one takes its
+default, or is left out when it has none. All rules come from `product_parameters` rows.
+Numeric representation (decision recorded here, differs from the draft OpenAPI, which says `number`):
+- Numbers are parsed as `Decimal` (never float for arithmetic). `"1200"`, `1200`, `1200.0` and `"1.2e3"` normalize to the same value. Booleans and non-numeric text are `WRONG_TYPE`; values of 10^14 or more are `OUT_OF_RANGE`.
+- In API responses (`min_value`, `max_value`, `step_value`, numeric `default_value`, numeric entries of `normalized_configuration`) numbers are **canonical decimal strings**: plain notation, no exponent, no trailing zeros (`"1200"`, `"12.5"`, `"0"`). ENUM values are strings and BOOLEAN values are JSON booleans. `configuration_to_json` sorts keys, so a configuration always serializes to the same bytes.
+- The CAD mapping (`app/modules/configuration/domain.py`, `map_to_cad_parts(template, definitions, normalized)`) returns the `product` and `parameters` parts of the cad-job payload. There NUMBER and INTEGER values are JSON numbers (an int when integral, otherwise a float), as the contract schema requires. Parameters without `inventor_parameter_name` are not sent. A product without template id and version raises `CadMappingError`.
+Module layout: `configuration/domain.py` is pure (no database, no HTTP). `configuration/service.py` loads definitions through `products/service.py`. The route for validation lives in `configuration/api.py`.
+## Seed data
+```bash
+uv run python -m scripts.seed
+```
+Needs the normal settings (at least `DATABASE_URL`) and an up-to-date schema. Idempotent: rows are upserted
+by `code` (products), `(product, name)` (parameters, components) or email (admin), and a second run creates
+nothing. A product row that exists is reset to the seed values; rows not listed in the seed are left alone.
+- Reference data (every environment): products `INTERIOR_STUDY`, `EXTERIOR_STUDY`, `MUSIC_BOX`, `DRONE_CHASSIS` (SELLABLE, template ids `interior-study`, `exterior-study`, `music-box`, `drone-chassis`, version `PLACEHOLDER-1`) and `TABLE`, `CHAIR` (COMPONENT), 2 or 3 parameters per sellable product (11 in total) and the `INTERIOR_STUDY` components `table` and `chair` (`quantity_formula` `1`).
+- Sample data (only when `APP_ENV` is `development` or `test`): an `ADMIN` user from `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` when both are set (password at least 12 characters, not `replace_me`). An existing account with that email is never modified. No customer is created.
+- **Every catalog value is PLACEHOLDER** (marked in descriptions, display names and option labels). Replace it with real data before real use. Materials, operations, prices and transport rates are not seeded yet.
 ## Layout
 
 ```text
@@ -135,7 +169,7 @@ app/
   core/                    config, database, exceptions, correlation, logging, middleware, health
   modules/                 authentication users products configuration materials production
                            quotations orders inventory cad notifications
-                           (each: models.py now; api, schemas, service, repository, domain later)
+                           (models.py; auth, users, products and configuration also have api, schemas, service, repository or domain)
   infrastructure/          persistence (base, registry), job_queue (jobs model), email, inventor
   workers/                 worker entry points (later tasks)
 migrations/                Alembic environment and revisions
@@ -157,5 +191,5 @@ return a generic `INTERNAL_ERROR` and are logged server-side only.
 
 ## Not yet implemented
 
-Password recovery, business endpoints, seed data, workers, import-boundary lint rule (CI check listed
+Password recovery, quotation and order endpoints, admin endpoints, materials/operations/price seed data, workers, import-boundary lint rule (CI check listed
 in the platform's phase 4 document).
