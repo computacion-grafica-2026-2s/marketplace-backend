@@ -56,6 +56,8 @@ def classify_exception(exc: BaseException) -> SendResult:
     if isinstance(exc, smtplib.SMTPConnectError):
         return _code_result(exc.smtp_code)
     if isinstance(exc, smtplib.SMTPServerDisconnected):
+        if isinstance(exc.__context__, TimeoutError):  # smtplib wraps a read timeout in this error
+            return failed_result("timeout", retryable=True)
         return failed_result("server disconnected", retryable=True)
     if isinstance(exc, smtplib.SMTPNotSupportedError):
         return failed_result("SMTP extension not supported by the server", retryable=True)

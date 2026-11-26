@@ -28,7 +28,8 @@ def _mac(secret: str, quotation_id: uuid.UUID, expires: int) -> str:
 
 
 def sign_pdf_download(secret: str, quotation_id: uuid.UUID, expires_at: datetime) -> tuple[int, str]:
-    """``(expires, signature)`` for a link that stops working at ``expires_at`` (whole seconds, rounded up)."""
+    """``(expires, signature)`` for a link that stops working at ``expires_at`` (whole seconds,
+    rounded up)."""
     expires = int(expires_at.astimezone(UTC).timestamp())
     if expires_at.timestamp() > expires:
         expires += 1

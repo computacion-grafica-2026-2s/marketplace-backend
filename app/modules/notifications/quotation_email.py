@@ -6,11 +6,13 @@ SMTP call happens with no transaction open.
 1. Load the quotation and its snapshot. ``SENT``, ``ACCEPTED``, ``EXPIRED`` and ``FAILED`` mean the work is
    done (or no longer wanted): succeed and send nothing. Any status other than ``SENDING_EMAIL`` is a
    non-retryable error.
-2. Expiry: when ``expires_at`` has passed, the quotation becomes ``EXPIRED`` (state machine), its live token is
+2. Expiry: when ``expires_at`` has passed, the quotation becomes ``EXPIRED`` (state machine), its
+live token is
    revoked, the PDF is deleted, nothing is sent and the job succeeds.
 3. An ``ACCEPTED`` ``email_logs`` row of this quotation means an earlier attempt reached the provider and then
    crashed before recording ``SENT``: skip the send and finish (step 8).
-4. Read the PDF through the temporary-storage port. The reference is validated first (``^[a-f0-9]{32}\\.pdf$``);
+4. Read the PDF through the temporary-storage port. The reference is validated first
+(``^[a-f0-9]{32}\\.pdf$``);
    a missing, unreadable or altered file (SHA-256 mismatch) fails the quotation with ``EMAIL_PDF_MISSING``.
 5. One transaction (the quotation row is locked): revoke the live confirmation token and insert a new one.
    Each attempt issues its own token, so a retry revokes the token of the attempt before and exactly one token
@@ -21,9 +23,11 @@ SMTP call happens with no transaction open.
 7. Insert ``email_logs`` ``PENDING`` (``attempt`` = the job attempt), send, then record ``ACCEPTED`` or
    ``FAILED`` in a new transaction.
 8. On acceptance, one transaction sets the quotation ``SENT`` (``sent_at``) and enqueues ``CLEANUP_TEMP_PDF``
-   (key ``cleanup:{quotation_id}:{run}``). In download mode the cleanup is scheduled for when the link expires,
+   (key ``cleanup:{quotation_id}:{run}``). In download mode the cleanup is scheduled for when the
+   link expires,
    so the link keeps working for its whole lifetime. The cleanup job tolerates a missing file.
-9. A retryable failure raises ``EmailRetryableError`` (job back to ``PENDING`` with backoff, PDF kept). When the
+9. A retryable failure raises ``EmailRetryableError`` (job back to ``PENDING`` with backoff, PDF
+kept). When the
    queue declares the job ``DEAD`` or a permanent failure ends it, ``fail_quotation_hook`` sets the quotation
    ``FAILED`` with ``EMAIL_DELIVERY_FAILED`` (the PDF stays for the retention sweep).
 

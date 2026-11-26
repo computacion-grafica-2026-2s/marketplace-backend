@@ -10,13 +10,13 @@ Destination: {{ c.destination }}
 {% endif %}
 PRICE
 {% for line in c.price_lines -%}
-{{ line.label }}: {{ line.amount }} {{ c.currency }}
+{{ line.label }}: {{ line.value }} {{ c.currency }}
 {% endfor -%}
 Total: {{ c.total }} {{ c.currency }}
 
 PRODUCTION AND DELIVERY ESTIMATE
 {% for stage in c.stages -%}
-{{ stage.label }}: {{ stage.days }} working days
+{{ stage.label }}: {{ stage.value }} working days
 {% endfor -%}
 {% if c.estimate_available -%}
 Estimated delivery date: {{ c.delivery_date }}

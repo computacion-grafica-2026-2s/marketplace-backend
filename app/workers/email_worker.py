@@ -3,18 +3,21 @@
 Run it with ``python -m app.workers.email_worker`` (one or more processes; ``FOR UPDATE SKIP LOCKED`` keeps
 them from claiming the same job).
 
-It claims only ``BACKEND`` jobs of those two types. The quotation worker never claims them and this worker never
+It claims only ``BACKEND`` jobs of those two types. The quotation worker never claims them and this
+worker never
 claims quotation-worker types (``CALCULATE_QUOTATION``, ``EXPIRE_QUOTATIONS``, ``CLEANUP_TEMP_PDF``). Each
 worker also recovers only the stuck jobs of its own types (``JOB_LOCK_TIMEOUT_SECONDS``), so the final hook of
 a job that runs out of attempts is always the right one.
 
 The loop is the one of the quotation worker without periodic jobs: recover stuck jobs now and then, claim and
-run one job, wait ``WORKER_POLL_INTERVAL_SECONDS`` only when no job was due. SIGTERM and SIGINT stop it after the
+run one job, wait ``WORKER_POLL_INTERVAL_SECONDS`` only when no job was due. SIGTERM and SIGINT
+stop it after the
 current job (exit code 0).
 
 Outcomes: a handler result marks the job ``SUCCEEDED``. ``EmailRetryableError`` and any other exception are
 retried with the backoff of the job-queue policy (6 attempts, 1 minute base, 1 hour cap) and end ``DEAD``;
-``NonRetryableJobError`` ends the job ``FAILED`` at once. When a job ends ``FAILED`` or ``DEAD`` the final hook
+``NonRetryableJobError`` ends the job ``FAILED`` at once. When a job ends ``FAILED`` or ``DEAD``
+the final hook
 of its type runs in the same transaction (the quotation becomes ``FAILED``/``EMAIL_DELIVERY_FAILED``).
 
 Logs carry job and quotation ids, the exception class and stack frames. They never carry exception text, the

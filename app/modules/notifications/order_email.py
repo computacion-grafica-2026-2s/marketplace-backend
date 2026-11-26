@@ -5,9 +5,11 @@ disclaimer, and a link to ``APP_BASE_URL/orders/{order_id}``. The order comes fr
 column (or ``order_id`` in the payload). The content is rendered from the order, the quotation snapshot and
 the user.
 
-Idempotent: when an ``ACCEPTED`` ``email_logs`` row of type ``ORDER_CONFIRMATION`` exists for the order, nothing
+Idempotent: when an ``ACCEPTED`` ``email_logs`` row of type ``ORDER_CONFIRMATION`` exists for the
+order, nothing
 is sent. Retry behavior is the same as for the quotation email: a retryable failure raises
-``EmailRetryableError``; a permanent failure is a non-retryable error. The order stays ``CONFIRMED`` either way
+``EmailRetryableError``; a permanent failure is a non-retryable error. The order stays
+``CONFIRMED`` either way
 (the policy asks for an admin alert: the final hook writes an ERROR log line with the order id).
 """
 

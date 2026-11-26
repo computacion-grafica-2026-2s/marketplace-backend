@@ -5,7 +5,8 @@ one layer). The email worker entry point (``app/workers/email_worker.py``) is al
 passes the real implementations in:
 
 * ``PdfStore``: the temporary PDF directory (``app.modules.cad.storage.PdfDirectory``);
-* ``TokenIssuer`` and ``TokenRevoker``: confirmation tokens (``app.modules.orders.tokens.revoke_and_issue`` and
+* ``TokenIssuer`` and ``TokenRevoker``: confirmation tokens
+(``app.modules.orders.tokens.revoke_and_issue`` and
   ``revoke_live_tokens``);
 * ``OrderLookup``: reading an order (``app.modules.orders.service.get_order_summary``).
 """
@@ -33,7 +34,8 @@ class PdfStore(Protocol):
 
 
 TokenIssuer = Callable[[Session, uuid.UUID, datetime, datetime], str]
-"""``(session, quotation_id, expires_at, now) -> raw token``. Revokes the live token and issues a new one in the
+"""``(session, quotation_id, expires_at, now) -> raw token``. Revokes the live token and issues a
+new one in the
 caller's transaction."""
 
 

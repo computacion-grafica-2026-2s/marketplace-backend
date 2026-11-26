@@ -18,7 +18,7 @@
 <h2 style="font-size: 16px;">Price</h2>
 <table cellpadding="4" cellspacing="0" style="border-collapse: collapse;">
 {% for line in c.price_lines %}
-  <tr><td>{{ line.label }}</td><td align="right">{{ line.amount }} {{ c.currency }}</td></tr>
+  <tr><td>{{ line.label }}</td><td align="right">{{ line.value }} {{ c.currency }}</td></tr>
 {% endfor %}
   <tr><td><strong>Total</strong></td><td align="right"><strong>{{ c.total }} {{ c.currency }}</strong></td></tr>
 </table>
@@ -26,7 +26,7 @@
 <h2 style="font-size: 16px;">Production and delivery estimate</h2>
 <table cellpadding="4" cellspacing="0" style="border-collapse: collapse;">
 {% for stage in c.stages %}
-  <tr><td>{{ stage.label }}</td><td align="right">{{ stage.days }} working days</td></tr>
+  <tr><td>{{ stage.label }}</td><td align="right">{{ stage.value }} working days</td></tr>
 {% endfor %}
 </table>
 {% if c.estimate_available %}

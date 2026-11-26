@@ -1,4 +1,5 @@
-"""Confirmation tokens (docs/phase2/03-confirmation-and-reservation.md, docs/phase3/04-reliability-and-security-policy.md).
+"""Confirmation tokens (docs/phase2/03-confirmation-and-reservation.md,
+docs/phase3/04-reliability-and-security-policy.md).
 
 * A token is 32 random bytes from ``secrets.token_urlsafe`` (256 bits, URL-safe). The raw value exists only
   in memory of the process that sends the email and in the email link.
