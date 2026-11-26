@@ -67,6 +67,9 @@ class Settings(BaseSettings):
     WORKING_DAYS: Annotated[list[str], NoDecode] = ["MON", "TUE", "WED", "THU", "FRI"]
     CONFIRMATION_SHORTFALL_POLICY: Literal["REJECT"] = "REJECT"
     CONFIRMATION_REQUIRES_REVIEW: bool = False
+    # Background workers (docs/phase3/04-reliability-and-security-policy.md)
+    WORKER_POLL_INTERVAL_SECONDS: float = Field(default=2.0, gt=0, le=3600)
+    JOB_LOCK_TIMEOUT_SECONDS: int = Field(default=600, gt=0)
 
     # Development only: create an admin on seed
     SEED_ADMIN_EMAIL: str | None = None
