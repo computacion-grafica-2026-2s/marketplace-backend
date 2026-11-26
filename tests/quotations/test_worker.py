@@ -214,7 +214,8 @@ def test_the_expiry_job_expires_only_what_the_state_machine_allows(
             .where(Job.job_type == CALCULATE_QUOTATION)
             .values(available_at=clock() + timedelta(days=9))
         )
-    assert worker.run_once() is True
+    assert worker.run_once() is True  # the hourly cleanup sweep was queued first
+    assert worker.run_once() is True  # the expiry job
     with factory() as s:
         statuses = {label: s.get(Quotation, qid) for label, qid in ids.items()}
     assert {label: q.status for label, q in statuses.items() if q} == expect
@@ -260,7 +261,8 @@ def test_every_status_change_of_the_expiry_job_goes_through_the_state_machine(
             .where(Job.job_type == CALCULATE_QUOTATION)
             .values(available_at=clock() + timedelta(days=9))
         )
-    worker.run_once()
+    while worker.run_once():  # the hourly cleanup sweep and the expiry job
+        pass
     assert seen == [("SENT", "EXPIRED")]
 
 
