@@ -1,0 +1,19 @@
+{
+  "title": "SEND_QUOTATION_EMAIL job payload",
+  "description": "JSON Schema draft 2020-12. Payload stored in jobs.payload. The email content is rendered from the quotation snapshot at send time, so only references are kept here. No personal data is duplicated into the payload.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract_version", "quotation_id", "temp_pdf_ref", "pdf_retention_until"],
+  "properties": {
+    "contract_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+$" },
+    "quotation_id": { "type": "string", "format": "uuid" },
+    "temp_pdf_ref": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}\\.pdf$",
+      "description": "Opaque random file name inside the configured temp directory. Never a path supplied by a client."
+    },
+    "pdf_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "pdf_retention_until": { "type": "string", "format": "date-time" },
+    "delivery_mode_hint": { "enum": ["ATTACHMENT", "DOWNLOAD_LINK"] }
+  }
+}
