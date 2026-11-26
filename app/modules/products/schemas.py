@@ -10,7 +10,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from app.modules.configuration.domain import DATA_INTEGER, DATA_NUMBER, canonical_decimal
+from app.modules.products.constants import DATA_INTEGER, DATA_NUMBER, canonical_decimal
 from app.modules.products.models import Product, ProductParameter
 
 
