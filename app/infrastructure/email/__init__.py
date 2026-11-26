@@ -1,0 +1,1 @@
+"""EmailSender implementations (SMTP)."""

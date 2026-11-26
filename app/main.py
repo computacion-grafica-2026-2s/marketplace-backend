@@ -1,0 +1,38 @@
+"""FastAPI application factory. Run with ``uvicorn --factory app.main:create_app --no-access-log``.
+
+``--no-access-log`` turns off uvicorn's own access log, which would print raw paths (and so
+confirmation tokens). The app logs requests itself with route templates.
+"""
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.core import health
+from app.core.config import Settings, load_settings_or_exit
+from app.core.exceptions import register_exception_handlers
+from app.core.logging import configure_logging
+from app.core.middleware import CorrelationIdMiddleware
+
+API_PREFIX = "/api/v1"
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or load_settings_or_exit()
+    configure_logging()
+
+    app = FastAPI(title="Marketplace API", version="0.1.0", docs_url="/docs", openapi_url="/openapi.json")
+    app.state.settings = settings
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.CORS_ALLOWED_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    # Added last so it is the outermost middleware and covers every response.
+    app.add_middleware(CorrelationIdMiddleware)
+
+    register_exception_handlers(app)
+    app.include_router(health.router, prefix=API_PREFIX)
+    return app

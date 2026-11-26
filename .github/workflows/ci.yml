@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Admin URL used by the tests. They create and drop their own throwaway databases.
+      TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install dependencies
+        run: uv sync --frozen
+      - name: Ruff (lint)
+        run: uv run ruff check .
+      - name: Ruff (format)
+        run: uv run ruff format --check .
+      - name: Mypy
+        run: uv run mypy
+      - name: Create an empty database for the migration check
+        run: PGPASSWORD=postgres psql -h localhost -U postgres -c 'CREATE DATABASE migration_check'
+      - name: Alembic upgrade head on an empty database
+        env:
+          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/migration_check
+        run: uv run alembic upgrade head
+      - name: Alembic check (model and migration drift)
+        env:
+          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/migration_check
+        run: uv run alembic check
+      - name: Pytest
+        run: uv run pytest
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -t marketplace-backend:ci .
