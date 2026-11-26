@@ -5,10 +5,10 @@ datastore (it also holds the job queue). This repository owns the database schem
 the contract schemas. The design documents live in the platform repository
 (`marketplace-platform`, folder `docs/`).
 
-Status: foundation (task B1), authentication (task B2), catalog and configuration (task B3) and the planning engine (task B4). It contains the project layout,
+Status: foundation (task B1), authentication (task B2), catalog and configuration (task B3), the planning engine (task B4) and the quotation workflow with the job queue (task B5). It contains the project layout,
 settings, database session, models for all 21 tables, the initial migration, `/api/v1/health` and
 `/api/v1/health/ready`, the error envelope, correlation ids, JSON logging, Dockerfile and CI, and
-the `/api/v1/auth/*` endpoints, the `/api/v1/products*` endpoints and the seed script.
+the `/api/v1/auth/*` endpoints, the `/api/v1/products*` endpoints, the `/api/v1/quotations*` endpoints, the quotation worker and the seed script.
 
 ## Stack
 
@@ -105,6 +105,8 @@ What is covered:
 - `tests/production/`: the planning engine. Pure tests need no database (formula, validator G1 to G12,
   requirements E1 to E6, scheduling scenarios 1 to 14, hypothesis properties, calendar, purity and
   import-linter). `test_repository.py` needs PostgreSQL (placeholder table and chair rows).
+- `tests/quotations/`: the quotation workflow. `test_pricing.py` and `test_state_machine.py` are pure. The rest needs PostgreSQL and clones a migrated and seeded template database per test (`CREATE DATABASE ... TEMPLATE`): `test_job_queue.py` (enqueue, claim, backoff, DEAD, recovery, threads that race for jobs), `test_calculation.py` (table and chair scenario, snapshots, failure paths, retries, crash recovery), `test_quotation_api.py` (endpoints, atomic creation, idempotency key, ownership, end to end), `test_worker.py` (routing, periodic expiry, main loop, a real worker process stopped with SIGTERM), `test_seed_master_data.py` (sample master data).
+
 When the platform's `schema.sql` changes, copy it over `tests/reference/schema.sql` and add a new
 migration revision.
 
@@ -172,14 +174,14 @@ by `code` (products), `(product, name)` (parameters, components) or email (admin
 nothing. A product row that exists is reset to the seed values; rows not listed in the seed are left alone.
 - Reference data (every environment): products `INTERIOR_STUDY`, `EXTERIOR_STUDY`, `MUSIC_BOX`, `DRONE_CHASSIS` (SELLABLE, template ids `interior-study`, `exterior-study`, `music-box`, `drone-chassis`, version `PLACEHOLDER-1`) and `TABLE`, `CHAIR` (COMPONENT), 2 or 3 parameters per sellable product (11 in total) and the `INTERIOR_STUDY` components `table` and `chair` (`quantity_formula` `1`).
 - Sample data (only when `APP_ENV` is `development` or `test`): an `ADMIN` user from `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` when both are set (password at least 12 characters, not `replace_me`). An existing account with that email is never modified. No customer is created.
-- **Every catalog value is PLACEHOLDER** (marked in descriptions, display names and option labels). Replace it with real data before real use. Materials, operations, prices and transport rates are not seeded yet.
+- **Every catalog value is PLACEHOLDER** (marked in descriptions, display names and option labels). Replace it with real data before real use. Materials, prices, operations and transport rates are PLACEHOLDER sample data too, see "Seed data: master data" below.
 
 ## Planning engine
 
 Task B4. Pure domain code in `app/modules/production/domain/` (no database, HTTP or `float`), plus a
 read-only adapter `app/modules/production/repository.py` that loads the domain structures from the
 tables. Specification: `docs/phase1/02-bom-operations-dag.md`, `docs/phase2/01-requirements-and-pricing.md`
-and `docs/phase2/02-scheduling-engine.md` of the platform repository. Nothing calls it yet (B5 will).
+and `docs/phase2/02-scheduling-engine.md` of the platform repository. The quotation worker calls it (task B5, see "Quotation workflow and job queue").
 
 | File | Content |
 |---|---|
@@ -250,6 +252,154 @@ Design decisions where the documents are silent (each is also in the docstring o
 
 Property tests use Hypothesis with 300 examples per property and no deadline.
 
+## Quotation workflow and job queue
+
+Task B5. Customers request a quotation, a worker calculates it, and the result waits for the CAD
+step (a later task). Specification: `docs/phase3/01-backend-architecture.md`,
+`docs/phase3/04-reliability-and-security-policy.md`, `docs/phase2/01-requirements-and-pricing.md`,
+`docs/phase1/03-quotations-orders-jobs.md` and `docs/phase1/04-state-machines.md` of the platform repository.
+
+### Endpoints (prefix `/api/v1`, any authenticated user)
+
+| Endpoint | Notes |
+|---|---|
+| `POST /quotations` | Body `{product_id, configuration, destination}`. Unknown fields (price, quantity, status, schedule, ...) give 422, also inside `destination`. Returns **202** with `{id, status, progress_step, failure_reason, expires_at, updated_at}`. The quotation (`PENDING`) and its `CALCULATE_QUOTATION` job are inserted in one transaction. `validity_days`, `currency` and `expires_at` come from `QUOTATION_VALIDITY_DAYS` and `DEFAULT_CURRENCY` at creation. Optional `Idempotency-Key` header (below). A product that is unknown, inactive or not `SELLABLE` gives 404. |
+| `GET /quotations` | Own quotations, newest first. Query `page` (default 1), `page_size` (default 20, 1 to 100), `status`. Returns `{items, page, page_size, total}`. |
+| `GET /quotations/{id}` | Detail as in the OpenAPI draft: `product`, `status`, `configuration`, `total_price {amount, currency}`, `price_breakdown [{label, amount}]`, `stage_durations`, `estimate_status`, `estimated_delivery_date`, `estimate_disclaimer`, `created_at`, `expires_at`, `order_id` (always `null` until task B8). Snapshots, job payloads and the destination are not returned. |
+| `GET /quotations/{id}/status` | Same shape as the 202 response. |
+
+Ownership is part of the repository query (`WHERE user_id = :current_user`). A foreign id and an unknown
+id both give the same 404 `NOT_FOUND`; admins see no other user's quotation through these endpoints.
+Money is a decimal string with 2 decimals; durations are canonical decimal strings (`"5"`, `"0"`).
+`price_breakdown` shows every line of the pricing snapshot rounded to 2 decimals for display only; the
+total is rounded once from the unrounded lines, so displayed lines can differ from it by a cent.
+Which lines customers should see is a business question (see open questions).
+
+`destination`: `country_code` (`^[A-Z]{2}$`), optional `region_code` (1 to 20 characters), `city` (max 120),
+`postal_code` (max 20), `address_line` (max 200); text is trimmed and may not be empty. Configuration errors come
+back as 422 `VALIDATION_FAILED` with one detail per parameter: `field` `body.configuration.<parameter>`,
+`issue` `"<CODE>: <message>"` (codes of the catalog section).
+
+`failure_reason` carries a stable code, not prose: `MATERIAL_PRICE_MISSING`, `INVALID_FORMULA`,
+`INVALID_PRODUCT_STRUCTURE`, `PLANNING_DATA_INVALID`, `CURRENCY_MISMATCH`, `DURATION_UNKNOWN`,
+`CAD_MAPPING_INVALID`, `ESTIMATE_UNAVAILABLE` (status `REQUIRES_REVIEW`) and `CALCULATION_FAILED`
+(transient errors that used up their retries). The frontend maps the codes to text.
+`progress_step`: `PENDING` 1, `CALCULATING` and `REQUIRES_REVIEW` 2, `GENERATING_CAD` 3, `GENERATING_PDF` 4,
+`SENDING_EMAIL` 5, `SENT`, `ACCEPTED` and `EXPIRED` 6, `FAILED` null.
+
+**Idempotency-Key (decision, no schema change).** A table for client keys does not exist and the
+snapshots are immutable, so the key is stored in the payload of the first calculation job as
+`client_idempotency_key`. A repeated request finds a quotation of the same user, created within the last
+24 hours, with the same product, normalized configuration and destination, whose job `calc:{id}:1` carries
+the same key, and returns it (202, same body shape). A per-key PostgreSQL advisory lock makes concurrent
+duplicates create one quotation. The same key with a different body creates a new quotation (it is not a
+conflict). Keys are 1 to 200 printable characters (else 422) and are scoped to the user.
+
+### Job queue (`app/infrastructure/job_queue/`)
+
+| Piece | Behavior |
+|---|---|
+| `enqueue(session, ...)` | Runs in the caller's transaction (outbox). Unique `idempotency_key`: a second enqueue returns the existing job (`created=False`) and changes nothing. `max_attempts` comes from the retry table. |
+| `claim_next(...)` | One `PENDING` job of the worker's `worker_type` and supported job types with `available_at <= now`, oldest first, `FOR UPDATE SKIP LOCKED`. Sets `PROCESSING`, `attempts + 1`, `locked_at`, `locked_by` and commits at once. The handler runs outside that transaction. |
+| `mark_succeeded` / `mark_failed` | New transaction after the work. They act only while the job is still `PROCESSING`, locked by the same worker with the same attempt number; a worker whose job was recovered cannot overwrite the new run (`LOST`). |
+| Failures | Retryable: `PENDING` again with `available_at = now + min(cap, base * 2^(attempt-1))` plus 0 to 10 percent jitter. Attempts used up: `DEAD`. `NonRetryableJobError`: `FAILED` at once. An optional hook runs in the same transaction when a job becomes final, and updates the parent row. |
+| `recover_stuck` | `PROCESSING` jobs with `locked_at` older than the lock timeout go back to `PENDING` (lock cleared) or to `DEAD` when attempts are used up. Lock timeout: `JOB_LOCK_TIMEOUT_SECONDS` (default 600) for the backend worker; the policy value for CAD jobs is 30 minutes (`CAD_LOCK_TIMEOUT`). |
+| Time | Every function takes `now` (the workers take a `clock`), nothing sleeps in tests. |
+
+Retry settings per job type (`policy.py`, from the policy document): `CALCULATE_QUOTATION` 3 attempts, 30 s base,
+5 min cap; `GENERATE_CAD_PDF` 3, 1 min, 10 min; `SEND_QUOTATION_EMAIL` and `SEND_ORDER_CONFIRMATION_EMAIL`
+6, 1 min, 1 h; `CLEANUP_TEMP_PDF` 5, 5 min, 1 h; `EXPIRE_QUOTATIONS` 1 attempt (the document says "n/a, scheduled
+every 5 min": the next scheduled run is the retry). `last_error` holds only safe text (an exception class name, or the
+safe message of a data error), never SQL or customer data.
+
+### Worker (`app/workers/quotation_worker.py`)
+
+```bash
+uv run python -m app.workers.quotation_worker
+```
+
+Needs the normal settings. Several processes can run side by side. Job types: `CALCULATE_QUOTATION`,
+`EXPIRE_QUOTATIONS` and `CLEANUP_TEMP_PDF` (a stub that logs and succeeds; the real handler comes with the email task
+through `QuotationWorker.register(job_type, handler, on_final=None)`). Each loop: enqueue the expiry job when the
+current 5-minute bucket is new (key `expire:{epoch // 300}`, so any number of workers queue it once), recover stuck
+jobs every 30 seconds, claim and run one job, and wait `WORKER_POLL_INTERVAL_SECONDS` (default 2) only when no job
+was due. SIGTERM and SIGINT stop it after the current job (exit code 0). Settings: `WORKER_POLL_INTERVAL_SECONDS`,
+`JOB_LOCK_TIMEOUT_SECONDS` (see `.env.example`). `EXPIRE_QUOTATIONS` moves `SENT` and `SENDING_EMAIL` quotations past
+`expires_at` to `EXPIRED` through the state machine (revoking confirmation tokens comes with the orders task).
+
+### Calculation (`CALCULATE_QUOTATION`, `app/modules/quotations/calculation.py`)
+
+1. Short transaction: `PENDING` (or `REQUIRES_REVIEW`) becomes `CALCULATING`. A rerun after a crash finds `CALCULATING`
+   and continues. Any other status means the work is done: the handler returns `SKIPPED`.
+2. One `REPEATABLE READ` transaction (one consistent view of master data): load the configuration and master data,
+   `plan_quotation`, pricing, then write the `quotation_materials` rows, `pricing_snapshot`,
+   `production_schedule_snapshot`, `assumptions_snapshot`, the five stage durations, `estimated_total_duration`,
+   `estimate_status`, `estimated_delivery_date` and `total_price`, move the status to `GENERATING_CAD` and enqueue
+   `GENERATE_CAD_PDF` (worker type `CAD`, key `cad:{quotation_id}:{run}`, payload per `cad-job.schema.json`). All
+   snapshot columns are written in the same UPDATE that changes the status, never later (the database trigger forbids it).
+3. Inputs: transport duration and price from `transport_rates` (the exact region row, else the country default row
+   with `region_code` NULL; inactive rows do not exist; a region row wins even with an unknown duration), material
+   prices as the latest `material_prices` row with `effective_from <= now`, pricing parameters as the latest row per key,
+   optional fallbacks from `fallback_duration_days.PROCUREMENT` and `fallback_duration_days.TRANSPORTATION`, the
+   calendar from `WORKING_DAYS` (no holidays source exists yet). "Now" is the worker's clock and the calculation date is
+   its UTC date.
+4. Materials with a required quantity of 0 get no `quotation_materials` row. Quantities are rounded half up to 4 decimals
+   (the column scale) before pricing, so the stored rows, the snapshot and the total agree.
+5. A calculation never writes to `materials` (`on_hand_quantity` and `reserved_quantity` stay as they are).
+
+Failure paths: data errors (formula, DAG validation `V1` to `V8`, missing material price, currency mismatch, unusable CAD
+mapping, missing product) roll the transaction back, set `FAILED` with the code in `failure_reason` in a separate
+transaction and fail the job without retry. An unavailable estimate without fallback sets `REQUIRES_REVIEW` with
+`estimate_status = UNAVAILABLE`, the schedule and assumptions snapshots (including the lower bound, labeled as such) and no price. Database and unexpected
+errors are retried with backoff; when the attempts are used up the job is `DEAD` and the quotation `FAILED` with
+`CALCULATION_FAILED`. The state machine has no `PENDING -> FAILED` edge, so a quotation that never reached
+`CALCULATING` passes through it before failing.
+
+State machine: `app/modules/quotations/state_machine.py` holds the transition table of the document and raises
+`IllegalTransitionError`. Every status change of this task goes through `transition`.
+
+### Pricing (`app/modules/quotations/pricing.py`, pure `Decimal` code)
+
+Lines: `MATERIALS` (required quantity x unit price, regardless of stock), `MANUFACTURING`, `ASSEMBLY`, `PACKAGING`
+(sum of the operation durations of that type on the schedule x `labor_rate_per_day.<TYPE>`), `TRANSPORT`
+(`transport_rates.price`), `OVERHEAD`, `MARGIN`, `TAX`.
+
+**Order chosen (a PROPOSAL pending business confirmation A-03):**
+`subtotal` = the five cost lines. `overhead = subtotal x overhead_percent / 100` and
+`margin = subtotal x margin_percent / 100`, both on the subtotal and added (they do not compound).
+`tax = (subtotal + overhead + margin) x tax_percent / 100`. `total = subtotal + overhead + margin + tax`, rounded
+**once**, half up, to 2 decimals. Worked check: 248.60 with the placeholder rates, and 279.68 with `margin_percent = 12.5`
+(`248.60 x 1.125 = 279.675`). Only `pricing.py` changes if the business decides differently.
+
+A missing or zero pricing parameter counts as 0 and sets `pricing_configured = false` in the snapshot (also a missing
+transport price, listed as `transport_price` under `unconfigured`). A missing material price fails the calculation with
+`MATERIAL_PRICE_MISSING` (never treated as 0). The snapshot stores the lines, every parameter value with its
+`effective_from`, every material price used, labor days and rates, currency, rounding rule and `pricing-v1-proposal`.
+
+## Seed data: master data
+
+`python -m scripts.seed` also seeds, **only when `APP_ENV` is `development` or `test`**, PLACEHOLDER master data so the table
+and chair example works end to end:
+
+- Materials `WOOD_TABLE` (kg, on hand 100, lead time 3 days, price 2.50), `WOOD_CHAIR` (kg, 0, 2 days, 3.00), `FASTENERS`
+  (unit, 500, 1 day, 0.10), prices in USD effective from 2000-01-01.
+- Operations of the example: `T1` table fabrication 5 days (WOOD_TABLE `p.table_width * 0.01`, owned by the `TABLE`
+  component product), `C1` chair fabrication 3 days (WOOD_CHAIR `4`, owned by `CHAIR`), `F1` assembly 1 day (FASTENERS `16`,
+  component inputs `table` and `chair`), `F2` packaging 1 day, `F3` transportation from `TRANSPORT_RATE`; dependencies
+  `F1 > F2 > F3`. `EXTERIOR_STUDY`, `MUSIC_BOX` and `DRONE_CHASSIS` get a minimal chain (assembly 1 day, packaging 1 day,
+  transportation) with no materials. The data passes the same validator (V1 to V8) as admin edits (tested).
+- Transport rate: country `CO` (country default only), 3 days, 15.00 USD.
+- Pricing parameters: `labor_rate_per_day.FABRICATION` 20, `.ASSEMBLY` 20, `.PACKAGING` 10, `overhead_percent`,
+  `margin_percent`, `tax_percent` 0 (so quotations from seed data carry `pricing_configured = false`).
+- Author of prices and parameters (`created_by`): the first admin; without one, an inactive system user
+  `system@marketplace.invalid` with a random hash that is not a valid password hash (nobody can log in as it).
+
+Stock, prices, rates and parameters are created when missing and **never overwritten** by a later run (they belong to the
+admin once they exist). Operations and their links follow the seed like the catalog. With the seeded chair wood stock of 0 the
+chair needs a 2-day procurement node beside the table fabrication; the total is still 10 working days, but which of the two
+tied critical paths is "chosen" (and so the stage breakdown 0/5/1/1/3 versus 2/3/1/1/3) depends on the random UUIDs. With stock
+for the chair the breakdown is 0/5/1/1/3.
+
 ## Layout
 
 ```text
@@ -260,7 +410,7 @@ app/
                            quotations orders inventory cad notifications
                            (models.py; auth, users, products and configuration also have api, schemas, service, repository or domain)
   infrastructure/          persistence (base, registry), job_queue (jobs model), email, inventor
-  workers/                 worker entry points (later tasks)
+  workers/                 quotation_worker.py (more entry points in later tasks)
 migrations/                Alembic environment and revisions
 tests/
 ```
@@ -280,4 +430,4 @@ return a generic `INTERNAL_ERROR` and are logged server-side only.
 
 ## Not yet implemented
 
-Password recovery, quotation and order endpoints, admin endpoints, materials/operations/price seed data, workers. The planning engine (above) is not yet called by any endpoint or job: that is task B5.
+Password recovery, order endpoints, admin endpoints, the CAD coordination endpoints and worker, email sending and the real `CLEANUP_TEMP_PDF` handler, a rate limit for quotation creation (10 per hour per user in the API summary, not part of B5), customer cancel and admin recalculation of quotations.
