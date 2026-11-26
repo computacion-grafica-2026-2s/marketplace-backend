@@ -14,27 +14,28 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
+from app.infrastructure.job_queue import queue as job_queue_module
 from app.infrastructure.job_queue.models import Job
 from app.infrastructure.job_queue.policy import SEND_ORDER_CONFIRMATION_EMAIL
+from app.modules.inventory import service as inventory_service
 from app.modules.inventory.models import InventoryReservation
 from app.modules.orders import confirmation
 from app.modules.users.models import User
+from tests.cad.conftest import user_headers
 from tests.orders.conftest import (
     BASE,
-    FakeClock,
     confirm_url,
     database_state,
     make_confirmable,
     make_material,
-    make_user,
     orders_of,
     post_confirm,
     quotation_status,
     reserve_existing,
     stock_of,
     token_row,
-    user_headers,
 )
+from tests.quotations.conftest import FakeClock, make_user
 
 
 def reservations_of(session: Session, order_id: uuid.UUID) -> list[InventoryReservation]:
@@ -371,7 +372,7 @@ def test_failure_after_the_reservation_inserts_rolls_everything_back(
             seen.append(len(other.scalars(select(InventoryReservation)).all()))
         raise RuntimeError("injected failure")
 
-    monkeypatch.setattr(confirmation.job_queue, "enqueue", boom)
+    monkeypatch.setattr(job_queue_module, "enqueue", boom)
     with factory() as work, pytest.raises(RuntimeError, match="injected failure"):
         confirmation.confirm(work, user_id=owner.id, raw_token=q.token, now=clock())
 
@@ -400,7 +401,7 @@ def test_failure_in_the_api_returns_500_and_changes_nothing(
     def boom(*_a: object, **_k: object) -> None:
         raise RuntimeError("injected failure")
 
-    monkeypatch.setattr(confirmation.inventory, "reserve", boom)
+    monkeypatch.setattr(inventory_service, "reserve", boom)
     response = post_confirm(client, q.token, owner_headers)
     assert response.status_code == 500 and response.json()["error"]["code"] == "INTERNAL_ERROR"
     assert database_state(session) == before

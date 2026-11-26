@@ -19,19 +19,18 @@ from app.modules.materials.models import AdminAuditLog, Material
 from app.modules.orders.models import ConfirmationToken, Order
 from app.modules.users.models import User
 from app.workers.quotation_worker import QuotationWorker
+from tests.cad.conftest import user_headers
 from tests.orders.conftest import (
     BASE,
-    FakeClock,
     SessionFactory,
     make_confirmable,
     make_material,
-    make_user,
     post_confirm,
     quotation_status,
     stock_of,
     token_row,
-    user_headers,
 )
+from tests.quotations.conftest import FakeClock, make_user
 
 
 def confirmed(
@@ -186,7 +185,7 @@ def test_complete_consumes_the_reservations(
     ).all()
     assert [r.status for r in other_rows] == ["ACTIVE"]
     audits = session.scalars(select(AdminAuditLog).order_by(AdminAuditLog.created_at)).all()
-    assert [(x.before_value["status"], x.after_value["status"]) for x in audits] == [
+    assert [((x.before_value or {})["status"], (x.after_value or {})["status"]) for x in audits] == [
         ("CONFIRMED", "IN_PRODUCTION"),
         ("IN_PRODUCTION", "COMPLETED"),
     ]
@@ -291,7 +290,8 @@ def test_admin_status_change_rolls_back_on_failure(
     assert patch_status(client, order_id, "CANCELLED", admin_headers).status_code == 500
     assert stock_of(session, a) == (Decimal("10"), Decimal("3"))  # release was rolled back
     session.rollback()
-    assert session.get(Order, order_id).status == "CONFIRMED"
+    reloaded = session.get(Order, order_id)
+    assert reloaded is not None and reloaded.status == "CONFIRMED"
 
 
 # ------------------------------------------------------------------------------------------ expiry job

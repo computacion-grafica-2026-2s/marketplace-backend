@@ -27,15 +27,14 @@ from app.modules.orders.confirmation import ConfirmationResult
 from app.modules.orders.errors import InsufficientStockError
 from app.modules.orders.models import Order
 from tests.orders.conftest import (
-    FakeClock,
     SessionFactory,
     make_confirmable,
     make_material,
-    make_user,
     orders_of,
     quotation_status,
     stock_of,
 )
+from tests.quotations.conftest import FakeClock, make_user
 
 ITERATIONS = 20
 JOIN_TIMEOUT = 60
@@ -217,7 +216,7 @@ def test_opposite_lock_orders_do_deadlock_so_the_fixed_order_matters(
 
 def _slow_first_reserve(monkeypatch: pytest.MonkeyPatch, inside: threading.Event, pause: float) -> None:
     original = inventory.reserve
-    calls = []
+    calls: list[int] = []
     guard = threading.Lock()
 
     def slow(*args: Any, **kwargs: Any) -> None:
