@@ -1,0 +1,40 @@
+Your quotation {{ c.short_id }} for {{ c.product_name }}
+
+PRODUCT AND CONFIGURATION
+Product: {{ c.product_name }}
+{% for item in c.configuration -%}
+{{ item.label }}: {{ item.value }}
+{% endfor -%}
+{% if c.destination -%}
+Destination: {{ c.destination }}
+{% endif %}
+PRICE
+{% for line in c.price_lines -%}
+{{ line.label }}: {{ line.value }} {{ c.currency }}
+{% endfor -%}
+Total: {{ c.total }} {{ c.currency }}
+
+PRODUCTION AND DELIVERY ESTIMATE
+{% for stage in c.stages -%}
+{{ stage.label }}: {{ stage.value }} working days
+{% endfor -%}
+{% if c.estimate_available -%}
+Estimated delivery date: {{ c.delivery_date }}
+{% else -%}
+Estimated delivery date: estimate unavailable
+{% endif -%}
+{{ c.disclaimer }}
+
+VALIDITY
+This quotation expires on {{ c.expires_text }}.
+
+CONFIRM YOUR ORDER
+Confirm order: {{ c.confirm_url }}
+The link opens a page where you review the quotation and press Confirm. Nothing is ordered until you do.
+
+{% if c.delivery_mode == "ATTACHMENT" -%}
+The quotation PDF is attached to this email.
+{%- else -%}
+The quotation PDF is too large to attach. Download it here (the link works until {{ c.download_expires_text }}):
+{{ c.download_url }}
+{%- endif %}

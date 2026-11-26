@@ -320,8 +320,13 @@ def recover_stuck(
     worker_type: str | None = None,
     now: datetime | None = None,
     on_dead: FinalHook | None = None,
+    job_types: Sequence[str] | None = None,
 ) -> RecoveryResult:
-    """Return ``PROCESSING`` jobs locked longer than ``lock_timeout`` to ``PENDING`` (or ``DEAD``)."""
+    """Return ``PROCESSING`` jobs locked longer than ``lock_timeout`` to ``PENDING`` (or ``DEAD``).
+
+    ``job_types`` limits recovery to the types a worker owns, so that two worker kinds with different final
+    hooks never recover (and finalize) each other's jobs.
+    """
     moment = now or utc_now()
     requeued: list[uuid.UUID] = []
     dead: list[uuid.UUID] = []
@@ -334,6 +339,8 @@ def recover_stuck(
         )
         if worker_type is not None:
             stmt = stmt.where(Job.worker_type == worker_type)
+        if job_types is not None:
+            stmt = stmt.where(Job.job_type.in_(list(job_types)))
         for job in session.scalars(stmt).all():
             if job.attempts >= job.max_attempts:
                 job.status = STATUS_DEAD

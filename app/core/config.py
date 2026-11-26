@@ -53,6 +53,13 @@ class Settings(BaseSettings):
     EMAIL_FROM: str = Field(min_length=3)
     EMAIL_USE_STARTTLS: bool = False
     EMAIL_MAX_ATTACHMENT_BYTES: int = Field(default=10_485_760, gt=0)
+    # Connect and read timeout of one SMTP conversation, in seconds.
+    EMAIL_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0, le=600)
+    # Lifetime of the signed download link used when the PDF is too large to attach.
+    DOWNLOAD_LINK_TTL_MINUTES: int = Field(default=60, gt=0, le=10080)
+    # Public origin of THIS API, used in download links. Empty: the links use APP_BASE_URL (the frontend
+    # origin), which then must forward /api/ to the backend.
+    API_PUBLIC_URL: AnyHttpUrl | None = None
 
     # CAD coordination
     CAD_WORKER_ENABLED: bool = True
@@ -84,7 +91,7 @@ class Settings(BaseSettings):
     def _csv(cls, value: object) -> object:
         return _split_csv(value)
 
-    @field_validator("EMAIL_USERNAME", "SEED_ADMIN_EMAIL", mode="before")
+    @field_validator("EMAIL_USERNAME", "SEED_ADMIN_EMAIL", "API_PUBLIC_URL", mode="before")
     @classmethod
     def _empty_to_none(cls, value: object) -> object:
         return None if value == "" else value

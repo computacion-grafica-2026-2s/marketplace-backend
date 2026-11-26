@@ -15,6 +15,7 @@ dependencies = [
     "pyjwt==2.15.1",
     "python-multipart==0.0.34",
     "jsonschema==4.26.0",
+    "jinja2==3.1.6",
 ]
 
 [dependency-groups]
@@ -26,6 +27,7 @@ dev = [
     "types-jsonschema==4.26.0.20261006",
     "import-linter==2.17",
     "hypothesis==6.170.17",
+    "aiosmtpd==1.4.6",
 ]
 
 [tool.pytest.ini_options]
@@ -47,13 +49,14 @@ files = ["app", "tests", "migrations", "scripts"]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["alembic.*"]
+module = ["alembic.*", "aiosmtpd.*"]
 ignore_missing_imports = true
 
 [tool.ruff.lint.per-file-ignores]
 "migrations/versions/*" = ["E501"]
 # tests/cad reuses the fixtures of tests/quotations by importing them (pytest fixture re-export).
 "tests/cad/*.py" = ["F811"]
+"tests/notifications/*.py" = ["F811"]
 
 [tool.importlinter]
 root_package = "app"
