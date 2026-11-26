@@ -56,6 +56,7 @@ from app.infrastructure.job_queue.queue import ClaimedJob, FinalHook, NonRetryab
 from app.infrastructure.persistence import registry  # noqa: F401  (registers every table for foreign keys)
 from app.modules.cad import cleanup as cad_cleanup
 from app.modules.cad import service as cad_service
+from app.modules.orders import tokens as order_tokens
 from app.modules.quotations import calculation, expiry
 from app.modules.quotations.context import WorkflowContext
 
@@ -99,7 +100,12 @@ class QuotationWorker:
             lambda job: calculation.calculate_quotation(context, job),
             on_final=calculation.fail_after_dead_job(context),
         )
-        self.register(EXPIRE_QUOTATIONS, lambda job: expiry.expire_quotations(context, job))
+        self.register(
+            EXPIRE_QUOTATIONS,
+            lambda job: expiry.expire_quotations(
+                context, job, on_expired=order_tokens.revoke_tokens_of_expired
+            ),
+        )
         self.register(CLEANUP_TEMP_PDF, lambda job: cad_cleanup.cleanup_temp_pdf(context, job))
         self._cad_dead_hook = cad_service.fail_after_dead_job(context)
 

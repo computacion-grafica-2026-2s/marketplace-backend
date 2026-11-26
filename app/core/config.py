@@ -78,6 +78,8 @@ class Settings(BaseSettings):
     WORKING_DAYS: Annotated[list[str], NoDecode] = ["MON", "TUE", "WED", "THU", "FRI"]
     CONFIRMATION_SHORTFALL_POLICY: Literal["REJECT"] = "REJECT"
     CONFIRMATION_REQUIRES_REVIEW: bool = False
+    # GET and POST /confirmations/{token} share this limit per client IP (in-process, single process only).
+    CONFIRMATION_RATE_LIMIT_PER_MINUTE: int = Field(default=20, gt=0)
     # Background workers (docs/phase3/04-reliability-and-security-policy.md)
     WORKER_POLL_INTERVAL_SECONDS: float = Field(default=2.0, gt=0, le=3600)
     JOB_LOCK_TIMEOUT_SECONDS: int = Field(default=600, gt=0)

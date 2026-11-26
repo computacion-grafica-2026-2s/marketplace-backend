@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 
 from sqlalchemy import select, update
@@ -42,6 +43,30 @@ def revoke_live_tokens(session: Session, quotation_id: uuid.UUID, now: datetime)
         update(ConfirmationToken)
         .where(ConfirmationToken.quotation_id == quotation_id, ConfirmationToken.revoked_at.is_(None))
         .values(revoked_at=now)
+    )
+    return int(result.rowcount or 0)  # type: ignore[attr-defined]
+
+
+def revoke_tokens_of_expired(session: Session, quotation_ids: Sequence[uuid.UUID], now: datetime) -> int:
+    """Revoke the live tokens of quotations the expiry job just marked EXPIRED (job batch transaction).
+
+    The confirmation transaction locks token then quotation. The job holds the quotation rows already, so
+    it must not wait for a token row: it takes the live tokens with ``SKIP LOCKED``. A token skipped because a
+    confirmation holds it is rejected by that confirmation itself (the quotation is EXPIRED), which also
+    revokes it. Returns how many tokens were revoked.
+    """
+    if not quotation_ids:
+        return 0
+    token_ids = session.scalars(
+        select(ConfirmationToken.id)
+        .where(ConfirmationToken.quotation_id.in_(quotation_ids), ConfirmationToken.revoked_at.is_(None))
+        .order_by(ConfirmationToken.id)
+        .with_for_update(skip_locked=True)
+    ).all()
+    if not token_ids:
+        return 0
+    result = session.execute(
+        update(ConfirmationToken).where(ConfirmationToken.id.in_(token_ids)).values(revoked_at=now)
     )
     return int(result.rowcount or 0)  # type: ignore[attr-defined]
 

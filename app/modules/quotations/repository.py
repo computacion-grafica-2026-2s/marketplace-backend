@@ -7,16 +7,21 @@ unknown one (the caller reports 404).
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Text, cast, func, select, text
+from sqlalchemy import Text, Uuid, cast, column, func, select, table, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from app.infrastructure.job_queue.models import Job
 from app.infrastructure.job_queue.policy import CALCULATE_QUOTATION
-from app.modules.quotations.models import Quotation
+from app.modules.quotations.models import Quotation, QuotationMaterial
+
+# Read-only handle on ``orders`` (owned by the orders module, which sits ABOVE quotations in the layering
+# contract and so cannot be imported here). Only used to show ``order_id`` on a quotation.
+_orders = table("orders", column("id", Uuid), column("quotation_id", Uuid))
 
 
 def get_owned(session: Session, quotation_id: uuid.UUID, user_id: uuid.UUID) -> Quotation | None:
@@ -77,3 +82,46 @@ def find_by_client_key(
         .limit(1)
     )
     return session.scalar(statement)
+
+
+def order_ids_for(session: Session, quotation_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, uuid.UUID]:
+    """``{quotation_id: order_id}`` for the quotations that have an order (read-only)."""
+    ids = list(quotation_ids)
+    if not ids:
+        return {}
+    rows = session.execute(
+        select(_orders.c.quotation_id, _orders.c.id).where(_orders.c.quotation_id.in_(ids))
+    )
+    return {row.quotation_id: row.id for row in rows}
+
+
+def get_for_update(session: Session, quotation_id: uuid.UUID) -> Quotation | None:
+    """The quotation row locked ``FOR UPDATE`` with fresh column values (no ownership filter)."""
+    return session.scalar(
+        select(Quotation)
+        .where(Quotation.id == quotation_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+def get_by_id(session: Session, quotation_id: uuid.UUID) -> Quotation | None:
+    return session.get(Quotation, quotation_id)
+
+
+def get_many(session: Session, quotation_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, Quotation]:
+    ids = set(quotation_ids)
+    if not ids:
+        return {}
+    return {row.id: row for row in session.scalars(select(Quotation).where(Quotation.id.in_(ids)))}
+
+
+def required_materials(session: Session, quotation_id: uuid.UUID) -> list[QuotationMaterial]:
+    """Snapshot material rows with ``required_quantity > 0`` (ordered by material id)."""
+    return list(
+        session.scalars(
+            select(QuotationMaterial)
+            .where(QuotationMaterial.quotation_id == quotation_id, QuotationMaterial.required_quantity > 0)
+            .order_by(QuotationMaterial.material_id)
+        )
+    )
