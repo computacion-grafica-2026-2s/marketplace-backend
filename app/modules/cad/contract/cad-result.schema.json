@@ -1,0 +1,51 @@
+{
+  "title": "CAD job result",
+  "description": "JSON Schema draft 2020-12. Returned by a CAD worker. The PDF itself is uploaded as a separate multipart part, never embedded or referenced by path.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract_version", "job_id", "success", "metadata"],
+  "properties": {
+    "contract_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+$" },
+    "job_id": { "type": "string", "format": "uuid" },
+    "success": { "type": "boolean" },
+    "pdf": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["size_bytes", "sha256"],
+      "properties": {
+        "size_bytes": { "type": "integer", "minimum": 1 },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "page_count": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["category", "message", "retryable"],
+      "properties": {
+        "category": {
+          "enum": ["UNKNOWN_TEMPLATE", "INVALID_PARAMETER", "MODEL_REBUILD_FAILED", "INVALID_GEOMETRY",
+                   "DRAWING_UPDATE_FAILED", "EXPORT_FAILED", "INVENTOR_UNAVAILABLE", "TIMEOUT", "INTERNAL"]
+        },
+        "message": { "type": "string", "maxLength": 500, "description": "Safe diagnostic. No paths, usernames or license data." },
+        "retryable": { "type": "boolean" }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["worker_id", "worker_version", "started_at", "finished_at"],
+      "properties": {
+        "worker_id": { "type": "string" },
+        "worker_version": { "type": "string" },
+        "inventor_version": { "type": "string" },
+        "started_at": { "type": "string", "format": "date-time" },
+        "finished_at": { "type": "string", "format": "date-time" }
+      }
+    }
+  },
+  "allOf": [
+    { "if": { "properties": { "success": { "const": true } } }, "then": { "required": ["pdf"], "not": { "required": ["error"] } } },
+    { "if": { "properties": { "success": { "const": false } } }, "then": { "required": ["error"], "not": { "required": ["pdf"] } } }
+  ]
+}

@@ -3,12 +3,14 @@
 Run it with ``python -m app.workers.quotation_worker`` (one or more processes; ``FOR UPDATE SKIP
 LOCKED`` keeps them from claiming the same job).
 
-Job types: ``CALCULATE_QUOTATION``, ``EXPIRE_QUOTATIONS`` (periodic) and ``CLEANUP_TEMP_PDF`` (a
-stub that logs and succeeds, the real handler comes with the email task: register it with
-``QuotationWorker.register``).
+Job types: ``CALCULATE_QUOTATION``, ``EXPIRE_QUOTATIONS`` (periodic) and ``CLEANUP_TEMP_PDF`` (deletes a
+temporary PDF, or sweeps orphans for ``{"sweep": true}``, see ``app/modules/cad/cleanup.py``). More handlers
+are added with ``QuotationWorker.register``.
 
 Each loop iteration: enqueue the periodic expiry job when its 5-minute bucket is new (the key
-``expire:{bucket}`` makes a double enqueue harmless), recover stuck jobs now and then, then claim
+``expire:{bucket}`` makes a double enqueue harmless) and the hourly orphan sweep (key
+``cleanup-sweep:{epoch // 3600}``), recover stuck jobs now and then (``BACKEND`` jobs after
+``JOB_LOCK_TIMEOUT_SECONDS``, ``CAD`` jobs after ``CAD_JOB_LOCK_TIMEOUT_SECONDS``), then claim
 and run one job. When no job is due it waits for ``WORKER_POLL_INTERVAL_SECONDS``. SIGTERM and
 SIGINT stop the loop after the current job (graceful shutdown).
 
@@ -47,10 +49,13 @@ from app.infrastructure.job_queue.policy import (
     CLEANUP_TEMP_PDF,
     EXPIRE_QUOTATIONS,
     WORKER_BACKEND,
+    WORKER_CAD,
     JitterSource,
 )
 from app.infrastructure.job_queue.queue import ClaimedJob, FinalHook, NonRetryableJobError
 from app.infrastructure.persistence import registry  # noqa: F401  (registers every table for foreign keys)
+from app.modules.cad import cleanup as cad_cleanup
+from app.modules.cad import service as cad_service
 from app.modules.quotations import calculation, expiry
 from app.modules.quotations.context import WorkflowContext
 
@@ -59,6 +64,7 @@ logger = logging.getLogger("app.workers.quotation")
 Handler = Callable[[ClaimedJob], dict[str, Any] | None]
 
 EXPIRY_BUCKET_SECONDS = 300
+SWEEP_BUCKET_SECONDS = 3600
 RECOVERY_INTERVAL = timedelta(seconds=30)
 
 
@@ -66,12 +72,6 @@ RECOVERY_INTERVAL = timedelta(seconds=30)
 class HandlerSpec:
     handler: Handler
     on_final: FinalHook | None = None  # runs when the job ends FAILED or DEAD (updates the parent row)
-
-
-def cleanup_temp_pdf_stub(job: ClaimedJob) -> dict[str, Any]:
-    """Placeholder until the email task: logs and succeeds."""
-    logger.info("CLEANUP_TEMP_PDF is not implemented yet", extra={"job_id": str(job.id)})
-    return {"outcome": "STUB"}
 
 
 class QuotationWorker:
@@ -91,6 +91,7 @@ class QuotationWorker:
         self.worker_id = worker_id or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:6]}"
         self._specs: dict[str, HandlerSpec] = {}
         self._last_bucket: int | None = None
+        self._last_sweep_bucket: int | None = None
         self._last_recovery: datetime | None = None
         context = WorkflowContext(factory, settings, clock)
         self.register(
@@ -99,7 +100,8 @@ class QuotationWorker:
             on_final=calculation.fail_after_dead_job(context),
         )
         self.register(EXPIRE_QUOTATIONS, lambda job: expiry.expire_quotations(context, job))
-        self.register(CLEANUP_TEMP_PDF, cleanup_temp_pdf_stub)
+        self.register(CLEANUP_TEMP_PDF, lambda job: cad_cleanup.cleanup_temp_pdf(context, job))
+        self._cad_dead_hook = cad_service.fail_after_dead_job(context)
 
     # ------------------------------------------------------------------ registration
 
@@ -163,6 +165,7 @@ class QuotationWorker:
     def schedule_periodic(self) -> bool:
         """Enqueue the expiry job of the current 5-minute bucket. ``True`` when it was newly queued."""
         now = self.clock()
+        self._schedule_sweep(now)
         bucket = int(now.timestamp()) // EXPIRY_BUCKET_SECONDS
         if bucket == self._last_bucket:
             return False
@@ -178,6 +181,22 @@ class QuotationWorker:
         self._last_bucket = bucket
         return result.created
 
+    def _schedule_sweep(self, now: datetime) -> None:
+        """Enqueue the hourly orphan sweep of the temporary PDF directory (one per hour in total)."""
+        bucket = int(now.timestamp()) // SWEEP_BUCKET_SECONDS
+        if bucket == self._last_sweep_bucket:
+            return
+        with self.factory() as session, session.begin():
+            job_queue.enqueue(
+                session,
+                job_type=CLEANUP_TEMP_PDF,
+                worker_type=WORKER_BACKEND,
+                idempotency_key=f"cleanup-sweep:{bucket}",
+                payload={"sweep": True},
+                now=now,
+            )
+        self._last_sweep_bucket = bucket
+
     def recover(self) -> job_queue.RecoveryResult:
         now = self.clock()
         self._last_recovery = now
@@ -187,13 +206,22 @@ class QuotationWorker:
             if spec is not None and spec.on_final is not None:
                 spec.on_final(session, job)
 
-        return job_queue.recover_stuck(
+        backend = job_queue.recover_stuck(
             self.factory,
             lock_timeout=timedelta(seconds=self.settings.JOB_LOCK_TIMEOUT_SECONDS),
             worker_type=WORKER_BACKEND,
             now=now,
             on_dead=on_dead,
         )
+        # CAD jobs are held by external workers that heartbeat, so they have their own (longer) timeout.
+        cad = job_queue.recover_stuck(
+            self.factory,
+            lock_timeout=timedelta(seconds=self.settings.CAD_JOB_LOCK_TIMEOUT_SECONDS),
+            worker_type=WORKER_CAD,
+            now=now,
+            on_dead=self._cad_dead_hook,
+        )
+        return job_queue.RecoveryResult(backend.requeued + cad.requeued, backend.dead + cad.dead)
 
     def _recovery_due(self) -> bool:
         return self._last_recovery is None or self.clock() - self._last_recovery >= RECOVERY_INTERVAL

@@ -43,10 +43,17 @@ def make_worker(factory: SessionFactory, settings: Settings, clock: FakeClock) -
     return QuotationWorker(factory, settings, worker_id="w", clock=clock, jitter=lambda: 0.0)
 
 
-def enqueue(factory: SessionFactory, clock: Clock, job_type: str, key: str) -> uuid.UUID:
+def enqueue(
+    factory: SessionFactory, clock: Clock, job_type: str, key: str, payload: dict[str, Any] | None = None
+) -> uuid.UUID:
     with factory() as s, s.begin():
         return jq.enqueue(
-            s, job_type=job_type, worker_type=WORKER_BACKEND, idempotency_key=key, now=clock()
+            s,
+            job_type=job_type,
+            worker_type=WORKER_BACKEND,
+            idempotency_key=key,
+            payload=payload,
+            now=clock(),
         ).job_id
 
 
@@ -89,15 +96,13 @@ def test_the_worker_ignores_job_types_it_does_not_implement(
     assert job_row(factory, job_id).status == "PENDING"
 
 
-def test_cleanup_temp_pdf_is_a_stub_that_succeeds(
-    factory: SessionFactory, settings: Settings, clock: FakeClock, caplog: pytest.LogCaptureFixture
+def test_cleanup_temp_pdf_runs_the_real_handler(
+    factory: SessionFactory, settings: Settings, clock: FakeClock
 ) -> None:
-    job_id = enqueue(factory, clock, CLEANUP_TEMP_PDF, "cleanup:1")
-    with caplog.at_level("INFO", logger="app.workers.quotation"):
-        assert make_worker(factory, settings, clock).run_once() is True
+    job_id = enqueue(factory, clock, CLEANUP_TEMP_PDF, "cleanup:1", {"sweep": True})
+    assert make_worker(factory, settings, clock).run_once() is True
     job = job_row(factory, job_id)
-    assert (job.status, job.result) == ("SUCCEEDED", {"outcome": "STUB"})
-    assert any("CLEANUP_TEMP_PDF is not implemented" in r.getMessage() for r in caplog.records)
+    assert (job.status, job.result) == ("SUCCEEDED", {"outcome": "SWEPT", "removed": 0})
 
 
 def test_a_later_task_can_register_the_real_cleanup_handler(
@@ -209,7 +214,8 @@ def test_the_expiry_job_expires_only_what_the_state_machine_allows(
             .where(Job.job_type == CALCULATE_QUOTATION)
             .values(available_at=clock() + timedelta(days=9))
         )
-    assert worker.run_once() is True
+    assert worker.run_once() is True  # the hourly cleanup sweep was queued first
+    assert worker.run_once() is True  # the expiry job
     with factory() as s:
         statuses = {label: s.get(Quotation, qid) for label, qid in ids.items()}
     assert {label: q.status for label, q in statuses.items() if q} == expect
@@ -255,7 +261,8 @@ def test_every_status_change_of_the_expiry_job_goes_through_the_state_machine(
             .where(Job.job_type == CALCULATE_QUOTATION)
             .values(available_at=clock() + timedelta(days=9))
         )
-    worker.run_once()
+    while worker.run_once():  # the hourly cleanup sweep and the expiry job
+        pass
     assert seen == [("SENT", "EXPIRED")]
 
 
@@ -267,7 +274,7 @@ def test_run_forever_processes_jobs_and_stops_when_asked(
 ) -> None:
     fast = settings.model_copy(update={"WORKER_POLL_INTERVAL_SECONDS": 0.05})
     worker = QuotationWorker(factory, fast, worker_id="loop")
-    job_id = enqueue(factory, utc_now, CLEANUP_TEMP_PDF, "loop:1")
+    job_id = enqueue(factory, utc_now, CLEANUP_TEMP_PDF, "loop:1", {"sweep": True})
     stop = threading.Event()
     thread = threading.Thread(target=worker.run_forever, args=(stop,))
     thread.start()
@@ -287,7 +294,7 @@ def test_run_forever_processes_jobs_and_stops_when_asked(
 def test_run_forever_recovers_stuck_jobs(
     factory: SessionFactory, settings: Settings, clock: FakeClock
 ) -> None:
-    job_id = enqueue(factory, clock, CLEANUP_TEMP_PDF, "stuck:1")
+    job_id = enqueue(factory, clock, CLEANUP_TEMP_PDF, "stuck:1", {"sweep": True})
     claimed = jq.claim_next(
         factory, worker_type=WORKER_BACKEND, job_types=[CLEANUP_TEMP_PDF], worker_id="dead", now=clock()
     )
@@ -330,6 +337,7 @@ def test_sigterm_stops_the_worker_process_gracefully(db_url: URL, session: Sessi
             job_type=CLEANUP_TEMP_PDF,
             worker_type=WORKER_BACKEND,
             idempotency_key="sigterm:1",
+            payload={"sweep": True},
         ).job_id
     env = {
         **os.environ,

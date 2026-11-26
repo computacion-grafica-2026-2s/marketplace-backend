@@ -59,7 +59,11 @@ class Settings(BaseSettings):
     CAD_TEMP_DIRECTORY: Path = Path("/var/lib/marketplace/tmp")
     CAD_PDF_RETENTION_HOURS: int = Field(default=24, gt=0)
     CAD_WORKER_API_KEY: SecretStr = Field(min_length=1)
-    CAD_CONTRACT_VERSION: str = "1.0"
+    CAD_CONTRACT_VERSION: str = Field(default="1.0", pattern=r"^[0-9]+\.[0-9]+$")
+    CAD_JOB_LOCK_TIMEOUT_SECONDS: int = Field(default=1800, gt=0)
+    CAD_MAX_PDF_BYTES: int = Field(default=10_485_760, gt=0)
+    # Internal API for CAD workers (/api/v1/internal/cad). False hides the routes (404).
+    INTERNAL_API_ENABLED: bool = True
 
     # Business defaults (docs/00-assumptions.md)
     QUOTATION_VALIDITY_DAYS: int = Field(default=7, gt=0)
