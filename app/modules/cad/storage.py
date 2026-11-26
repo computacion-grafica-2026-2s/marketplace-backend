@@ -121,6 +121,22 @@ def cleanup_orphans(directory: Path, older_than: datetime) -> list[str]:
     return removed
 
 
+class PdfDirectory:
+    """The storage functions bound to one directory (what the email worker is given)."""
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+
+    def is_valid_ref(self, ref: str) -> bool:
+        return is_valid_ref(ref)
+
+    def read(self, ref: str) -> bytes | None:
+        return read_pdf(self.directory, ref)
+
+    def delete(self, ref: str) -> bool:
+        return delete_pdf(self.directory, ref)
+
+
 _TEMPORARY_PATTERN = re.compile(r"^\.[a-f0-9]{32}\.tmp$")
 
 

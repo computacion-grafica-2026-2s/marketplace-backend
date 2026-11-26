@@ -16,6 +16,7 @@ from app.infrastructure.persistence import registry  # noqa: F401  (registers ev
 from app.modules.authentication import api as auth_api
 from app.modules.authentication.rate_limit import RateLimiter
 from app.modules.cad import api as cad_api
+from app.modules.cad import download_api
 from app.modules.configuration import api as configuration_api
 from app.modules.products import api as products_api
 from app.modules.quotations import api as quotations_api
@@ -49,6 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(products_api.router, prefix=API_PREFIX)
     app.include_router(configuration_api.router, prefix=API_PREFIX)
     app.include_router(quotations_api.router, prefix=API_PREFIX)
+    app.include_router(download_api.router, prefix=API_PREFIX)
     if settings.INTERNAL_API_ENABLED and settings.CAD_WORKER_ENABLED:
         # Worker-only routes under /internal. Absent (404) when switched off.
         app.include_router(cad_api.router, prefix=API_PREFIX)

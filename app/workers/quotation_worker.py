@@ -212,6 +212,7 @@ class QuotationWorker:
             worker_type=WORKER_BACKEND,
             now=now,
             on_dead=on_dead,
+            job_types=self.job_types,  # the email job types belong to the email worker
         )
         # CAD jobs are held by external workers that heartbeat, so they have their own (longer) timeout.
         cad = job_queue.recover_stuck(

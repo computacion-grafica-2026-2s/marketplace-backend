@@ -1,0 +1,13 @@
+Your order {{ c.short_id }} is confirmed
+
+Order: {{ c.order_id }}
+Product: {{ c.product_name }}
+Confirmed on: {{ c.confirmed_text }}
+{% if c.estimate_available -%}
+Expected delivery: {{ c.delivery_date }}
+{% else -%}
+Expected delivery: estimate unavailable
+{% endif -%}
+{{ c.disclaimer }}
+
+View your order: {{ c.order_url }}

@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Your order {{ c.short_id }} is confirmed</title></head>
+<body style="font-family: Arial, Helvetica, sans-serif; color: #222; max-width: 640px; margin: 0 auto; padding: 16px;">
+<h1 style="font-size: 20px;">Your order {{ c.short_id }} is confirmed</h1>
+<table cellpadding="4" cellspacing="0" style="border-collapse: collapse;">
+  <tr><td><strong>Order</strong></td><td>{{ c.order_id }}</td></tr>
+  <tr><td><strong>Product</strong></td><td>{{ c.product_name }}</td></tr>
+  <tr><td><strong>Confirmed on</strong></td><td>{{ c.confirmed_text }}</td></tr>
+{% if c.estimate_available %}
+  <tr><td><strong>Expected delivery</strong></td><td>{{ c.delivery_date }}</td></tr>
+{% else %}
+  <tr><td><strong>Expected delivery</strong></td><td>estimate unavailable</td></tr>
+{% endif %}
+</table>
+<p style="font-size: 13px; color: #555;">{{ c.disclaimer }}</p>
+<p><a href="{{ c.order_url }}">View your order</a></p>
+</body>
+</html>
