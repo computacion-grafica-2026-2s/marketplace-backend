@@ -125,7 +125,9 @@ class QuotationResponse(BaseModel):
     order_id: uuid.UUID | None
 
     @classmethod
-    def from_model(cls, row: Quotation, product: Product | None) -> QuotationResponse:
+    def from_model(
+        cls, row: Quotation, product: Product | None, order_id: uuid.UUID | None = None
+    ) -> QuotationResponse:
         return cls(
             id=row.id,
             product=None if product is None else ProductResponse.model_validate(product),
@@ -139,7 +141,7 @@ class QuotationResponse(BaseModel):
             estimate_disclaimer=ESTIMATE_DISCLAIMER,
             created_at=row.created_at,
             expires_at=row.expires_at,
-            order_id=None,  # orders arrive with task B8
+            order_id=order_id,
         )
 
 

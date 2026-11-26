@@ -5,7 +5,7 @@ datastore (it also holds the job queue). This repository owns the database schem
 the contract schemas. The design documents live in the platform repository
 (`marketplace-platform`, folder `docs/`).
 
-Status: foundation (task B1), authentication (task B2), catalog and configuration (task B3), the planning engine (task B4), the quotation workflow with the job queue (task B5) and the CAD coordination endpoints (task B6). It contains the project layout,
+Status: foundation (task B1), authentication (task B2), catalog and configuration (task B3), the planning engine (task B4), the quotation workflow with the job queue (task B5), the CAD coordination endpoints (task B6), email (task B7) and orders with confirmation (task B8). It contains the project layout,
 settings, database session, models for all 21 tables, the initial migration, `/api/v1/health` and
 `/api/v1/health/ready`, the error envelope, correlation ids, JSON logging, Dockerfile and CI, and
 the `/api/v1/auth/*` endpoints, the `/api/v1/products*` endpoints, the `/api/v1/quotations*` endpoints, the quotation worker, the internal CAD API under `/api/v1/internal/cad/*` and the seed script.
@@ -266,7 +266,7 @@ step (a later task). Specification: `docs/phase3/01-backend-architecture.md`,
 |---|---|
 | `POST /quotations` | Body `{product_id, configuration, destination}`. Unknown fields (price, quantity, status, schedule, ...) give 422, also inside `destination`. Returns **202** with `{id, status, progress_step, failure_reason, expires_at, updated_at}`. The quotation (`PENDING`) and its `CALCULATE_QUOTATION` job are inserted in one transaction. `validity_days`, `currency` and `expires_at` come from `QUOTATION_VALIDITY_DAYS` and `DEFAULT_CURRENCY` at creation. Optional `Idempotency-Key` header (below). A product that is unknown, inactive or not `SELLABLE` gives 404. |
 | `GET /quotations` | Own quotations, newest first. Query `page` (default 1), `page_size` (default 20, 1 to 100), `status`. Returns `{items, page, page_size, total}`. |
-| `GET /quotations/{id}` | Detail as in the OpenAPI draft: `product`, `status`, `configuration`, `total_price {amount, currency}`, `price_breakdown [{label, amount}]`, `stage_durations`, `estimate_status`, `estimated_delivery_date`, `estimate_disclaimer`, `created_at`, `expires_at`, `order_id` (always `null` until task B8). Snapshots, job payloads and the destination are not returned. |
+| `GET /quotations/{id}` | Detail as in the OpenAPI draft: `product`, `status`, `configuration`, `total_price {amount, currency}`, `price_breakdown [{label, amount}]`, `stage_durations`, `estimate_status`, `estimated_delivery_date`, `estimate_disclaimer`, `created_at`, `expires_at`, `order_id` (`null` until the quotation is confirmed). Snapshots, job payloads and the destination are not returned. |
 | `GET /quotations/{id}/status` | Same shape as the 202 response. |
 
 Ownership is part of the repository query (`WHERE user_id = :current_user`). A foreign id and an unknown
@@ -569,6 +569,115 @@ uv run python -m app.workers.quotation_worker  # optional: runs CLEANUP_TEMP_PDF
 
 Open <http://localhost:8025>: the message has the PDF attached and a "Confirm order" link. `--pdf-extra-bytes N` pads the PDF so that, with a small `EMAIL_MAX_ATTACHMENT_BYTES`, the download-link mode can be tried. Remove the container afterwards (`docker rm -f mailpit`).
 
+## Orders and confirmation (task B8)
+
+Specification: `docs/phase2/03-confirmation-and-reservation.md` of the platform repository. Stock is reserved
+only here, never at quotation time.
+
+### Endpoints (prefix `/api/v1`)
+
+| Endpoint | Who | Notes |
+|---|---|---|
+| `GET /confirmations/{token}` | token only, no login | Read-only preview: `{quotation, can_confirm, reason}`. Never changes state and never marks the token used. |
+| `POST /confirmations/{token}` | logged-in owner of the quotation, and the token | The confirmation transaction. 200 with the order, also on a repeat (same order). |
+| `GET /orders`, `GET /orders/{id}` | own orders | `page`, `page_size`, newest first. A foreign or unknown id is 404. |
+| `PATCH /admin/orders/{id}/status` | admin | Body `{"status": "IN_PRODUCTION" \| "COMPLETED" \| "CANCELLED"}`. |
+
+The order response is `id, quotation_id, status, confirmed_at` plus `product_name`, `total_price`
+(`{amount, currency}`) and `estimated_delivery_date` taken from the quotation. The quotation response now carries
+`order_id` once an order exists.
+
+Preview answers: unknown or malformed token 404 `NOT_FOUND` (generic); revoked token 410 `TOKEN_REVOKED`;
+expired quotation (time, token expiry or status `EXPIRED`) 410 `QUOTATION_EXPIRED`; status `ACCEPTED` 200 with
+`can_confirm=false, reason=ALREADY_CONFIRMED`; any other status that is not `SENT` 404. When the revoked token
+belongs to an expired quotation the answer is `QUOTATION_EXPIRED` (more useful than `TOKEN_REVOKED`).
+Both confirmation endpoints send `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, errors included.
+
+### Confirmation algorithm (`app/modules/orders/confirmation.py`)
+
+ONE transaction at READ COMMITTED with explicit row locks. **Lock order, always:** the token row
+`FOR UPDATE`, the quotation row `FOR UPDATE`, then the material rows `ORDER BY id FOR UPDATE`
+(`inventory.lock_materials` is the only place that locks them). Admin order transitions lock the order, then the
+reservations, then materials in id order.
+
+1. Lock the token by SHA-256 of the presented value. Unknown or malformed: 404.
+2. Lock the quotation. Not the owner: the same 404 as an unknown token (identical body).
+3. An order exists for the quotation: commit nothing, return it (200, no second reservation).
+4. Expired (`now >= quotation.expires_at` or `token.expires_at`, or status already `EXPIRED`): a `SENT` or
+   `SENDING_EMAIL` quotation becomes `EXPIRED` through the state machine, the token gets
+   `last_outcome=REJECTED_EXPIRED` and is revoked, this is committed, then 410 `QUOTATION_EXPIRED`. Revoked
+   token: 410 `TOKEN_REVOKED`. Status other than `SENT`: `last_outcome=REJECTED_STATUS`, committed, 409
+   `INVALID_STATUS`.
+5. Read the snapshot rows of `quotation_materials` with `required_quantity > 0` and lock those materials in id order.
+6. Any material with `on_hand - reserved < required_quantity`: `last_outcome=REJECTED_STOCK` is committed and
+   the whole confirmation is rejected with 409 `INSUFFICIENT_STOCK` (`details` lists material code and
+   `missing <amount>`). No order, no reservation, no write to `materials`.
+7. Success path only: insert the order (`CONFIRMED`), `reserved_quantity += quantity` and one `ACTIVE`
+   reservation per material, quotation `ACCEPTED` (`completed_at`), token `used_at` and `last_outcome=CONFIRMED`,
+   enqueue `SEND_ORDER_CONFIRMATION_EMAIL` with key `order-email:{order_id}`, commit.
+
+All reservation writes are on the success path after the stock check, so a rejection cannot leave a partial
+reservation. Any exception after those writes rolls the whole transaction back. The moment is the injected
+clock (`app.state.clock`). `confirm_with_retry` repeats a confirmation that PostgreSQL aborted as a deadlock
+victim (up to 3 attempts).
+
+**Known lock-order inversion.** The email worker (issuing a token) and the quotation email expiry path lock the
+quotation and then the token, the reverse of the confirmation. It can only collide when an email is re-sent while
+the customer confirms with the old token. PostgreSQL then aborts one transaction: the confirmation is retried,
+and the email job is retried by the queue. The expiry job avoids the collision by taking tokens with
+`SKIP LOCKED`.
+
+### Expiry job
+
+`EXPIRE_QUOTATIONS` (quotation worker, every 5 minutes) now also revokes the live confirmation tokens of the
+quotations it marks `EXPIRED`, in the same batch transaction (`on_expired` hook wired in the worker, because
+`quotations` cannot import `orders`). A token held by a confirmation at that moment is skipped, and that
+confirmation revokes it when it rejects. Confirmation checks expiry by itself and does not need the job.
+
+### Admin order lifecycle (`app/modules/orders/admin.py`)
+
+`CONFIRMED -> IN_PRODUCTION`; `IN_PRODUCTION -> COMPLETED` (reservations `CONSUMED`, `consumed_at`,
+`on_hand_quantity` and `reserved_quantity` both decremented); `CONFIRMED | IN_PRODUCTION -> CANCELLED`
+(reservations `RELEASED`, `released_at`, `reserved_quantity` decremented, `cancelled_at`). Anything else is 409
+`INVALID_STATUS`, an unknown order 404, a non-admin 403. Each change writes an `admin_audit_log` row (action
+`ORDER_STATUS_CHANGED`, entity `ORDER`, before and after `{"status": ...}`) in the same transaction.
+
+### Reconciliation
+
+`app.modules.inventory.service.find_discrepancies(session)` is read-only and returns the materials whose
+`reserved_quantity` differs from the sum of their `ACTIVE` reservations (empty list: consistent). The admin
+report endpoint arrives with task B9. The order tests run it after every test.
+
+### Rate limit
+
+GET and POST `/confirmations/{token}` share one limit: `CONFIRMATION_RATE_LIMIT_PER_MINUTE` (default 20) per client
+IP, answered with 429 `RATE_LIMITED` and `Retry-After`. It reuses the in-process limiter of the authentication
+module, so it is valid for a single backend process only (several processes multiply the limit). The "10 failed
+token lookups per hour per IP" rule of the API summary is not implemented.
+
+### Tokens in logs
+
+The access log records the route template (`/confirmations/{token}`), never the concrete path. Nothing in the
+orders module logs a token. Run uvicorn with `--no-access-log`.
+
+### Tests (`tests/orders/`)
+
+Scenarios C1 to C13, the privacy headers, the rate limit, the lifecycle, the expiry job and an end-to-end test through
+the API with the real workers' handlers and the `FakeEmailSender`. `test_concurrency.py` uses separate database
+connections in threads released on a barrier, 20 iterations per scenario: 2 and 8 simultaneous confirmations of
+one quotation, 2 or 6 quotations competing for 1 or 3 slots of one material, 10 quotations with overlapping
+material sets (no deadlock), a control showing that opposite lock orders do deadlock, and two tests that prove a
+second confirmation really waits for the first one's locks.
+
+### Codes added by this task
+
+`QUOTATION_EXPIRED` (410), `TOKEN_REVOKED` (410), `INVALID_STATUS` (409), `INSUFFICIENT_STOCK` (409). `NOT_FOUND`
+and `RATE_LIMITED` already existed.
+
+### Settings
+
+`CONFIRMATION_RATE_LIMIT_PER_MINUTE` (default 20). `CONFIRMATION_SHORTFALL_POLICY` stays `REJECT` (the only value).
+
 ## Seed data: master data
 
 `python -m scripts.seed` also seeds, **only when `APP_ENV` is `development` or `test`**, PLACEHOLDER master data so the table
@@ -623,4 +732,4 @@ return a generic `INTERNAL_ERROR` and are logged server-side only.
 
 ## Not yet implemented
 
-Password recovery, order endpoints, admin endpoints, the CAD worker itself (task C1), a rate limit for quotation creation (10 per hour per user in the API summary, not part of B5), customer cancel and admin recalculation of quotations.
+Password recovery, the admin endpoints other than the order status change (task B9), the CAD worker itself (task C1), a rate limit for quotation creation (10 per hour per user in the API summary, not part of B5), customer cancel and admin recalculation of quotations.

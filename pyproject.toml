@@ -57,6 +57,7 @@ ignore_missing_imports = true
 # tests/cad reuses the fixtures of tests/quotations by importing them (pytest fixture re-export).
 "tests/cad/*.py" = ["F811"]
 "tests/notifications/*.py" = ["F811"]
+"tests/orders/*.py" = ["F811"]
 
 [tool.importlinter]
 root_package = "app"

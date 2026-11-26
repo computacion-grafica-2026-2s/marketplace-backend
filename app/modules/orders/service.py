@@ -1,6 +1,7 @@
-"""Orders service interface used by other parts of the application (read-only so far).
+"""Orders service interface.
 
-The order creation and confirmation endpoints arrive with task B8.
+Customer reads (own orders only, a foreign id is a 404) and the small read-only lookup used by the
+notifications module. Confirmation lives in ``confirmation.py`` and the admin lifecycle in ``admin.py``.
 """
 
 from __future__ import annotations
@@ -11,7 +12,13 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session
 
+from app.modules.orders import repository
+from app.modules.orders.errors import OrderNotFoundError
 from app.modules.orders.models import Order
+from app.modules.orders.schemas import OrderPage, OrderResponse
+from app.modules.products import service as products_service
+from app.modules.quotations import service as quotations_service
+from app.modules.users.models import User
 
 
 @dataclass(frozen=True)
@@ -28,3 +35,30 @@ def get_order_summary(session: Session, order_id: uuid.UUID) -> OrderSummary | N
     if order is None:
         return None
     return OrderSummary(order.id, order.quotation_id, order.user_id, order.status, order.confirmed_at)
+
+
+def build_responses(session: Session, orders: list[Order]) -> list[OrderResponse]:
+    quotations = quotations_service.get_quotations_by_ids(session, {order.quotation_id for order in orders})
+    products = products_service.get_products_by_ids(session, {q.product_id for q in quotations.values()})
+    result: list[OrderResponse] = []
+    for order in orders:
+        quotation = quotations.get(order.quotation_id)
+        product = None if quotation is None else products.get(quotation.product_id)
+        result.append(OrderResponse.from_rows(order, quotation, product))
+    return result
+
+
+def order_response(session: Session, order: Order) -> OrderResponse:
+    return build_responses(session, [order])[0]
+
+
+def get_owned_order(session: Session, user: User, order_id: uuid.UUID) -> OrderResponse:
+    order = repository.get_owned(session, order_id, user.id)
+    if order is None:
+        raise OrderNotFoundError()
+    return order_response(session, order)
+
+
+def list_page(session: Session, user: User, page: int, page_size: int) -> OrderPage:
+    rows, total = repository.list_owned(session, user.id, page, page_size)
+    return OrderPage(items=build_responses(session, rows), page=page, page_size=page_size, total=total)

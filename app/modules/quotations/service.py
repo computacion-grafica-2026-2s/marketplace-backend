@@ -28,7 +28,7 @@ from app.modules.configuration import domain as configuration_domain
 from app.modules.configuration import service as configuration_service
 from app.modules.products import service as products_service
 from app.modules.quotations import repository
-from app.modules.quotations.models import Quotation
+from app.modules.quotations.models import Quotation, QuotationMaterial
 from app.modules.quotations.schemas import QuotationCreate, QuotationPage, QuotationResponse
 from app.modules.users.models import User
 
@@ -152,15 +152,40 @@ def get_owned_quotation(session: Session, user: User, quotation_id: uuid.UUID) -
 def detail(session: Session, user: User, quotation_id: uuid.UUID) -> QuotationResponse:
     quotation = get_owned_quotation(session, user, quotation_id)
     product = products_service.get_product_any(session, quotation.product_id)
-    return QuotationResponse.from_model(quotation, product)
+    order_id = repository.order_ids_for(session, [quotation.id]).get(quotation.id)
+    return QuotationResponse.from_model(quotation, product, order_id)
 
 
 def list_page(session: Session, user: User, status: str | None, page: int, page_size: int) -> QuotationPage:
     rows, total = repository.list_owned(session, user.id, status, page, page_size)
     products = products_service.get_products_by_ids(session, {row.product_id for row in rows})
+    order_ids = repository.order_ids_for(session, [row.id for row in rows])
     return QuotationPage(
-        items=[QuotationResponse.from_model(row, products.get(row.product_id)) for row in rows],
+        items=[
+            QuotationResponse.from_model(row, products.get(row.product_id), order_ids.get(row.id))
+            for row in rows
+        ],
         page=page,
         page_size=page_size,
         total=total,
     )
+
+
+def lock_quotation(session: Session, quotation_id: uuid.UUID) -> Quotation | None:
+    """The quotation locked ``FOR UPDATE`` (confirmation transaction; no ownership filter)."""
+    return repository.get_for_update(session, quotation_id)
+
+
+def get_quotations_by_ids(session: Session, quotation_ids: set[uuid.UUID]) -> dict[uuid.UUID, Quotation]:
+    """Quotations by id without an ownership filter (callers have already authorized the ids)."""
+    return repository.get_many(session, quotation_ids)
+
+
+def find_quotation(session: Session, quotation_id: uuid.UUID) -> Quotation | None:
+    """Plain read without a lock (the read-only confirmation preview)."""
+    return repository.get_by_id(session, quotation_id)
+
+
+def required_materials(session: Session, quotation_id: uuid.UUID) -> list[QuotationMaterial]:
+    """Snapshot rows of the materials the quotation needs (``required_quantity > 0``), by material id."""
+    return repository.required_materials(session, quotation_id)
