@@ -1,0 +1,398 @@
+"""Handler of ``CALCULATE_QUOTATION``: planning, pricing and the snapshots, in one transaction.
+
+Order of events (docs/phase1/03-quotations-orders-jobs.md, "Transaction boundaries"):
+
+1. Own short transaction: ``PENDING`` (or ``REQUIRES_REVIEW``) becomes ``CALCULATING``. A job that
+   runs again after a crash finds ``CALCULATING`` and simply goes on.
+2. One REPEATABLE READ transaction reads the configuration and master data, plans, prices and then
+   writes the ``quotation_materials`` rows, every snapshot, the stage durations, the estimate, the
+   delivery date and the total price, moves the status to ``GENERATING_CAD`` and enqueues
+   ``GENERATE_CAD_PDF``. Everything commits together, or nothing does.
+3. The snapshot guard trigger forbids edits once the status is ``GENERATING_CAD``, so snapshot
+   columns are written only in step 2, in the same UPDATE as the status change, and never later.
+
+Failure paths:
+
+* Data errors (formula, DAG validation, missing material price, currency mismatch, broken CAD
+  mapping, missing master data) roll step 2 back, set ``FAILED`` with a safe ``failure_reason`` code
+  in a separate transaction and raise ``NonRetryableJobError`` (the job is not retried).
+* An unavailable estimate without fallback sets ``REQUIRES_REVIEW`` (the job succeeds).
+* Any other exception (database, unexpected) propagates: the job is retried with backoff and, when
+  the attempts are used up, the quotation is set to ``FAILED`` by ``fail_after_dead_job``.
+
+The handler is idempotent. It never writes to ``materials`` (stock stays untouched).
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Mapping
+from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from app.core.config import WEEKDAY_CODES
+from app.infrastructure.job_queue import queue as job_queue
+from app.infrastructure.job_queue.policy import GENERATE_CAD_PDF, WORKER_CAD
+from app.infrastructure.job_queue.queue import ClaimedJob, NonRetryableJobError
+from app.modules.configuration import domain as configuration_domain
+from app.modules.configuration import service as configuration_service
+from app.modules.configuration.domain import CadMappingError
+from app.modules.materials import service as materials_service
+from app.modules.production.domain.errors import DagValidationError, FormulaError, PlanningDataError
+from app.modules.production.domain.model import EstimateStatus, OperationType
+from app.modules.production.domain.planning import PlanningResult, plan_quotation
+from app.modules.production.domain.working_calendar import WorkingCalendar
+from app.modules.production.repository import ProductionRepository
+from app.modules.quotations import pricing, snapshots
+from app.modules.quotations import state_machine as sm
+from app.modules.quotations.context import WorkflowContext
+from app.modules.quotations.models import Quotation, QuotationMaterial
+from app.modules.quotations.pricing import (
+    MaterialPriceInput,
+    ParameterValue,
+    PricedOperation,
+    PricingError,
+    PricingInput,
+    PricingResult,
+)
+
+logger = logging.getLogger("app.quotations.calculation")
+
+FALLBACK_KEY_PREFIX = "fallback_duration_days."
+FALLBACK_KEYS = {
+    OperationType.PROCUREMENT: f"{FALLBACK_KEY_PREFIX}PROCUREMENT",
+    OperationType.TRANSPORTATION: f"{FALLBACK_KEY_PREFIX}TRANSPORTATION",
+}
+QUANTITY_STEP = Decimal("0.0001")
+CAD_OUTPUT_FORMAT = "PDF"
+
+# failure_reason codes (safe, stable)
+REASON_INVALID_FORMULA = "INVALID_FORMULA"
+REASON_INVALID_STRUCTURE = "INVALID_PRODUCT_STRUCTURE"
+REASON_PLANNING_DATA = "PLANNING_DATA_INVALID"
+REASON_CAD_MAPPING = "CAD_MAPPING_INVALID"
+REASON_ESTIMATE_UNAVAILABLE = "ESTIMATE_UNAVAILABLE"
+REASON_CALCULATION_FAILED = "CALCULATION_FAILED"  # transient errors that exhausted their retries
+
+OUTCOME_CALCULATED = "CALCULATED"
+OUTCOME_REQUIRES_REVIEW = "REQUIRES_REVIEW"
+OUTCOME_SKIPPED = "SKIPPED"
+
+_DATA_ERRORS = (FormulaError, DagValidationError, PlanningDataError, PricingError, CadMappingError)
+
+
+class CalculationDataError(Exception):
+    """Internal: a data problem found by the calculation itself (carries the failure reason)."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
+        self.detail = detail
+
+
+def _reason_for(exc: Exception) -> tuple[str, str]:
+    """Failure reason code (stored on the quotation) and detail (stored on the job, safe text)."""
+    if isinstance(exc, CalculationDataError):
+        return exc.reason, exc.detail
+    if isinstance(exc, FormulaError):
+        return REASON_INVALID_FORMULA, f"{exc.code}: {exc.message}"
+    if isinstance(exc, DagValidationError):
+        return REASON_INVALID_STRUCTURE, ",".join(exc.codes) or exc.code
+    if isinstance(exc, PlanningDataError):
+        return REASON_PLANNING_DATA, f"{exc.code}: {exc.message}"
+    if isinstance(exc, PricingError):
+        return exc.code, exc.message
+    if isinstance(exc, CadMappingError):
+        return REASON_CAD_MAPPING, "the product cannot be turned into a CAD job"
+    raise TypeError("not a data error")  # pragma: no cover
+
+
+# ----------------------------------------------------------------------------------- entry point
+
+
+def calculate_quotation(ctx: WorkflowContext, job: ClaimedJob) -> dict[str, Any]:
+    """Run one calculation job. Safe to run twice for the same job."""
+    quotation_id = job.quotation_id
+    if quotation_id is None:
+        raise NonRetryableJobError("the job has no quotation")
+    run = int(job.payload.get("run", 1))
+
+    if not _start(ctx, quotation_id):
+        return {"outcome": OUTCOME_SKIPPED}
+    try:
+        with ctx.factory() as session, session.begin():
+            session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            return _calculate_and_write(ctx, session, quotation_id, run)
+    except _DATA_ERRORS + (CalculationDataError,) as exc:
+        reason, detail = _reason_for(exc)
+        with ctx.factory() as session, session.begin():
+            _apply_failure(session, quotation_id, reason, ctx.clock())
+        logger.warning(
+            "quotation calculation failed (data error)",
+            extra={"job_id": str(job.id), "quotation_id": str(quotation_id)},
+        )
+        raise NonRetryableJobError(f"{reason}: {detail}") from exc
+
+
+def _start(ctx: WorkflowContext, quotation_id: uuid.UUID) -> bool:
+    """PENDING or REQUIRES_REVIEW to CALCULATING. ``False`` when there is nothing to calculate."""
+    with ctx.factory() as session, session.begin():
+        quotation = _lock(session, quotation_id)
+        if quotation is None:
+            raise NonRetryableJobError("quotation not found")
+        if quotation.status in (sm.PENDING, sm.REQUIRES_REVIEW):
+            sm.transition(quotation, sm.CALCULATING)
+            return True
+        return quotation.status == sm.CALCULATING  # a rerun after a crash goes on
+
+
+def _lock(session: Session, quotation_id: uuid.UUID) -> Quotation | None:
+    return session.execute(
+        select(Quotation).where(Quotation.id == quotation_id).with_for_update()
+    ).scalar_one_or_none()
+
+
+def _apply_failure(session: Session, quotation_id: uuid.UUID, reason: str, now: datetime) -> None:
+    """``FAILED`` with a safe reason. A quotation that is not being calculated is left alone."""
+    quotation = _lock(session, quotation_id)
+    if quotation is None:
+        return
+    if quotation.status == sm.PENDING:
+        sm.transition(quotation, sm.CALCULATING)  # the diagram has no PENDING -> FAILED edge
+    if quotation.status == sm.CALCULATING:
+        sm.transition(quotation, sm.FAILED)
+        quotation.failure_reason = reason
+        quotation.completed_at = now
+
+
+def fail_after_dead_job(ctx: WorkflowContext) -> job_queue.FinalHook:
+    """Hook for the queue: the calculation job is final (DEAD or FAILED), so the quotation fails too."""
+
+    def hook(session: Session, job: ClaimedJob) -> None:
+        if job.quotation_id is not None:
+            _apply_failure(session, job.quotation_id, REASON_CALCULATION_FAILED, ctx.clock())
+
+    return hook
+
+
+# ------------------------------------------------------------------------------- the transaction
+
+
+def _quantize(value: Decimal) -> Decimal:
+    return value.quantize(QUANTITY_STEP, rounding=ROUND_HALF_UP)
+
+
+def _calendar(ctx: WorkflowContext) -> WorkingCalendar:
+    return WorkingCalendar(frozenset(WEEKDAY_CODES.index(code) for code in ctx.settings.WORKING_DAYS))
+
+
+def _calculate_and_write(
+    ctx: WorkflowContext, session: Session, quotation_id: uuid.UUID, run: int
+) -> dict[str, Any]:
+    quotation = _lock(session, quotation_id)
+    if quotation is None or quotation.status != sm.CALCULATING:
+        return {"outcome": OUTCOME_SKIPPED}
+
+    now = ctx.clock()
+    calculation_date = now.date()
+
+    loaded = configuration_service.definitions_for_existing(session, quotation.product_id)
+    if loaded is None:
+        raise CalculationDataError(REASON_PLANNING_DATA, "PRODUCT_NOT_FOUND: the product no longer exists")
+    product, definitions = loaded
+    normalized = configuration_domain.configuration_from_json(quotation.configuration, definitions)
+    params: dict[str, Decimal | bool] = {
+        name: value for name, value in normalized.items() if isinstance(value, Decimal | bool)
+    }
+
+    repository = ProductionRepository(session)
+    catalog = repository.load_catalog(quotation.product_id)
+    stock = repository.load_materials_for(catalog)
+    transport = materials_service.find_transport(
+        session, quotation.destination_country_code, quotation.destination_region_code
+    )
+    fallback_rows = materials_service.current_pricing_parameters(session, FALLBACK_KEYS.values(), now)
+    fallbacks = {
+        op_type: fallback_rows[key].value for op_type, key in FALLBACK_KEYS.items() if key in fallback_rows
+    }
+    plan = plan_quotation(
+        catalog,
+        str(quotation.product_id),
+        params,
+        stock,
+        _calendar(ctx),
+        calculation_date,
+        transport_duration_days=transport.duration_days,
+        fallbacks=fallbacks,
+    )
+    fallback_snapshot = {FALLBACK_KEYS[t]: v for t, v in fallbacks.items()}
+    assumptions = snapshots.assumptions_snapshot(
+        settings=ctx.settings,
+        plan=plan,
+        validity_days=quotation.validity_days,
+        currency=quotation.currency,
+        calculation_date=calculation_date,
+        calculated_at=now,
+        transport=transport,
+        fallbacks=fallback_snapshot,
+        run=run,
+    )
+    schedule_snapshot = snapshots.schedule_snapshot(plan)
+
+    # Replace rows of an earlier run (REQUIRES_REVIEW recalculation or a crashed attempt).
+    session.execute(delete(QuotationMaterial).where(QuotationMaterial.quotation_id == quotation.id))
+
+    if plan.estimate_status is EstimateStatus.UNAVAILABLE:
+        quotation.production_schedule_snapshot = schedule_snapshot
+        quotation.assumptions_snapshot = assumptions
+        quotation.estimate_status = "UNAVAILABLE"
+        quotation.failure_reason = REASON_ESTIMATE_UNAVAILABLE
+        sm.transition(quotation, sm.REQUIRES_REVIEW)
+        session.flush()
+        return {"outcome": OUTCOME_REQUIRES_REVIEW}
+
+    cad_parts = configuration_domain.map_to_cad_parts(
+        configuration_service.template_info(product), definitions, normalized
+    )
+    material_rows, price = _price(session, quotation, plan, transport, now)
+
+    assert plan.schedule.total_days is not None and plan.delivery_date is not None
+    assert plan.schedule.stage_breakdown is not None
+    stages = plan.schedule.stage_breakdown
+    session.add_all(material_rows)
+    quotation.production_schedule_snapshot = schedule_snapshot
+    quotation.pricing_snapshot = price.snapshot
+    quotation.assumptions_snapshot = assumptions
+    quotation.procurement_duration = stages.get(OperationType.PROCUREMENT, Decimal(0))
+    quotation.fabrication_duration = stages.get(OperationType.FABRICATION, Decimal(0))
+    quotation.assembly_duration = stages.get(OperationType.ASSEMBLY, Decimal(0))
+    quotation.packaging_duration = stages.get(OperationType.PACKAGING, Decimal(0))
+    quotation.transportation_duration = stages.get(OperationType.TRANSPORTATION, Decimal(0))
+    quotation.estimated_total_duration = plan.schedule.total_days
+    quotation.estimate_status = "AVAILABLE"
+    quotation.estimated_delivery_date = plan.delivery_date
+    quotation.total_price = price.total
+    quotation.failure_reason = None
+    sm.transition(quotation, sm.GENERATING_CAD)
+    session.flush()  # one UPDATE: the snapshot guard sees OLD.status = CALCULATING
+
+    cad_key = f"cad:{quotation.id}:{run}"
+    cad_job_id = uuid.uuid4()
+    enqueued = job_queue.enqueue(
+        session,
+        job_type=GENERATE_CAD_PDF,
+        worker_type=WORKER_CAD,
+        idempotency_key=cad_key,
+        payload=build_cad_payload(
+            ctx.settings.CAD_CONTRACT_VERSION, cad_job_id, quotation.id, cad_key, cad_parts
+        ),
+        quotation_id=quotation.id,
+        job_id=cad_job_id,
+        now=now,
+    )
+    return {
+        "outcome": OUTCOME_CALCULATED,
+        "cad_job_id": str(enqueued.job_id),
+        "total_price": format(price.total, "f"),
+        "pricing_configured": price.pricing_configured,
+    }
+
+
+def build_cad_payload(
+    contract_version: str,
+    job_id: uuid.UUID,
+    quotation_id: uuid.UUID,
+    idempotency_key: str,
+    cad_parts: Mapping[str, Any],
+) -> dict[str, Any]:
+    """The ``cad-job.schema.json`` payload: logical identifiers only, no paths."""
+    return {
+        "contract_version": contract_version,
+        "job_id": str(job_id),
+        "quotation_id": str(quotation_id),
+        "idempotency_key": idempotency_key,
+        "product": cad_parts["product"],
+        "parameters": cad_parts["parameters"],
+        "output": {"format": CAD_OUTPUT_FORMAT},
+    }
+
+
+def _price(
+    session: Session,
+    quotation: Quotation,
+    plan: PlanningResult,
+    transport: materials_service.TransportInfo,
+    now: datetime,
+) -> tuple[list[QuotationMaterial], PricingResult]:
+    required = [r for r in plan.requirements if r.required > 0]
+    ids = [uuid.UUID(r.material_id) for r in required]
+    details = materials_service.material_details(session, ids)
+    prices = materials_service.current_material_prices(session, ids, now)
+
+    inputs: list[MaterialPriceInput] = []
+    rows: list[QuotationMaterial] = []
+    for requirement in required:
+        material_id = uuid.UUID(requirement.material_id)
+        found = prices.get(material_id)
+        if found is not None and found.currency != quotation.currency:
+            raise PricingError(
+                "CURRENCY_MISMATCH", f"price of {requirement.material_code} has another currency"
+            )
+        quantity = _quantize(requirement.required)
+        inputs.append(
+            MaterialPriceInput(
+                material_id=requirement.material_id,
+                material_code=requirement.material_code,
+                required_quantity=quantity,
+                unit_price=None if found is None else found.unit_price,
+                price_effective_from=None if found is None else found.effective_from,
+            )
+        )
+        if found is None:
+            continue  # compute_price raises MATERIAL_PRICE_MISSING below
+        detail = details[material_id]
+        available = _quantize(requirement.available)
+        planned = min(quantity, available)  # quantized values keep planned + missing = required exact
+        rows.append(
+            QuotationMaterial(
+                quotation_id=quotation.id,
+                material_id=material_id,
+                material_code=detail.code,
+                material_name=detail.name,
+                unit=detail.unit,
+                required_quantity=quantity,
+                stock_available_quantity=available,
+                planned_stock_quantity=planned,
+                missing_quantity=quantity - planned,
+                procurement_lead_time_days=requirement.procurement_lead_time_days,
+                unit_price=found.unit_price,
+                subtotal=_quantize(quantity * found.unit_price),
+            )
+        )
+
+    if transport.price is not None and transport.currency != quotation.currency:
+        raise PricingError("CURRENCY_MISMATCH", "the transport rate has another currency")
+
+    operations = [
+        PricedOperation(node.node_type.value, node.name, node.duration_days)
+        for node in plan.schedule.nodes
+        if node.node_type in (OperationType.FABRICATION, OperationType.ASSEMBLY, OperationType.PACKAGING)
+    ]
+    parameter_rows = materials_service.current_pricing_parameters(session, pricing.PRICING_KEYS, now)
+    result = pricing.compute_price(
+        PricingInput(
+            currency=quotation.currency,
+            materials=inputs,
+            operations=operations,
+            transport_price=transport.price,
+            parameters={
+                key: ParameterValue(info.value, info.effective_from) for key, info in parameter_rows.items()
+            },
+        )
+    )
+    return rows, result
