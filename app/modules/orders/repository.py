@@ -47,6 +47,20 @@ def get_by_id(session: Session, order_id: uuid.UUID) -> Order | None:
     return session.get(Order, order_id)
 
 
+def list_all(session: Session, status: str | None, page: int, page_size: int) -> tuple[list[Order], int]:
+    """Every order (admin overview), newest first, optionally of one status."""
+    conditions = [] if status is None else [Order.status == status]
+    total = session.scalar(select(func.count()).select_from(Order).where(*conditions)) or 0
+    rows = session.scalars(
+        select(Order)
+        .where(*conditions)
+        .order_by(Order.created_at.desc(), Order.id.desc())
+        .limit(page_size)
+        .offset((page - 1) * page_size)
+    ).all()
+    return list(rows), total
+
+
 def list_owned(session: Session, user_id: uuid.UUID, page: int, page_size: int) -> tuple[list[Order], int]:
     total = session.scalar(select(func.count()).select_from(Order).where(Order.user_id == user_id)) or 0
     rows = session.scalars(

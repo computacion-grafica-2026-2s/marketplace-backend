@@ -72,6 +72,13 @@ class ConflictError(AppError):
     code = "CONFLICT"
 
 
+class UnprocessableError(AppError):
+    """The request is well formed but its content is refused (422). Pass ``code`` for a specific reason."""
+
+    status_code = 422
+    code = "VALIDATION_FAILED"
+
+
 def error_body(
     code: str, message: str, correlation_id: str, details: list[ErrorDetail] | None = None
 ) -> dict[str, Any]:

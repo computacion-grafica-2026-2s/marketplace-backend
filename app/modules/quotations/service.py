@@ -171,6 +171,11 @@ def list_page(session: Session, user: User, status: str | None, page: int, page_
     )
 
 
+def parameter_in_use(session: Session, product_id: uuid.UUID, name: str) -> bool:
+    """Whether an existing quotation of the product carries a value for the parameter (cheap check)."""
+    return repository.any_configuration_has_key(session, product_id, name)
+
+
 def lock_quotation(session: Session, quotation_id: uuid.UUID) -> Quotation | None:
     """The quotation locked ``FOR UPDATE`` (confirmation transaction; no ownership filter)."""
     return repository.get_for_update(session, quotation_id)

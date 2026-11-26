@@ -96,6 +96,7 @@ forbidden_modules = [
 name = "Module layering follows docs/phase3/01-backend-architecture.md"
 type = "layers"
 layers = [
+    "app.modules.admin",
     "app.modules.orders | app.modules.cad | app.modules.notifications",
     "app.modules.quotations",
     "app.modules.configuration | app.modules.production | app.modules.inventory",

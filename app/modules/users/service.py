@@ -32,6 +32,11 @@ def find_by_email(session: Session, email: str) -> User | None:
     return repository.get_by_email(session, email)
 
 
+def emails_by_ids(session: Session, user_ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
+    """Email addresses by user id (the only personal field the admin quotation views show)."""
+    return repository.emails_by_ids(session, user_ids)
+
+
 def create_customer(session: Session, *, name: str, email: str, password_hash: str) -> User:
     """Create a CUSTOMER. The role is fixed here: no caller can pick another one."""
     if repository.get_by_email(session, email) is not None:

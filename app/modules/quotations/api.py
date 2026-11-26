@@ -5,13 +5,14 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy.orm import Session
 
-from app.core.clock import Clock, utc_now
+from app.core.clock import Clock, get_clock
 from app.core.config import Settings
 from app.core.database import get_session
-from app.modules.authentication.dependencies import get_app_settings, require_user
+from app.modules.authentication.dependencies import enforce, get_app_settings, get_rate_limiter, require_user
+from app.modules.authentication.rate_limit import RateLimiter, Rule
 from app.modules.quotations import service
 from app.modules.quotations.schemas import (
     QuotationCreate,
@@ -24,11 +25,7 @@ from app.modules.users.models import User
 
 router = APIRouter(prefix="/quotations", tags=["quotations"])
 
-
-def get_clock(request: Request) -> Clock:
-    """The clock of the app (``app.state.clock`` when set, for tests), else the system clock."""
-    clock: Clock = getattr(request.app.state, "clock", utc_now)
-    return clock
+RATE_WINDOW_SECONDS = 3600
 
 
 @router.post("", status_code=202, response_model=QuotationStatusResponse)
@@ -38,8 +35,20 @@ def create_quotation(
     session: Annotated[Session, Depends(get_session)],
     settings: Annotated[Settings, Depends(get_app_settings)],
     clock: Annotated[Clock, Depends(get_clock)],
+    limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> QuotationStatusResponse:
+    # Per authenticated user, admins included. In-process, so valid for a single backend process only.
+    # A request counts when its body is well formed, whatever happens afterwards. 0 disables the limit.
+    if settings.QUOTATION_RATE_LIMIT_PER_HOUR > 0:
+        enforce(
+            limiter,
+            Rule(
+                f"quotation-create:user:{user.id}",
+                settings.QUOTATION_RATE_LIMIT_PER_HOUR,
+                RATE_WINDOW_SECONDS,
+            ),
+        )
     key = service.validate_idempotency_key(idempotency_key)
     quotation = service.create_quotation(
         session, user=user, request=body, settings=settings, now=clock(), client_key=key

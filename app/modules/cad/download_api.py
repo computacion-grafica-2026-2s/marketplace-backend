@@ -7,12 +7,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 
-from app.core.clock import Clock
+from app.core.clock import Clock, get_clock
 from app.core.config import Settings
 from app.core.database import get_session
 from app.modules.authentication.dependencies import get_app_settings
 from app.modules.cad import download
-from app.modules.quotations.api import get_clock
 
 router = APIRouter(prefix="/downloads", tags=["downloads"])
 

@@ -45,6 +45,17 @@ def list_owned(
     return list(rows), total
 
 
+def any_configuration_has_key(session: Session, product_id: uuid.UUID, name: str) -> bool:
+    """Whether some quotation of the product stores a value for the parameter ``name`` (``LIMIT 1`` on the
+    product index, so it is cheap)."""
+    found = session.scalar(
+        select(Quotation.id)
+        .where(Quotation.product_id == product_id, Quotation.configuration.has_key(name))
+        .limit(1)
+    )
+    return found is not None
+
+
 def lock_idempotency_key(session: Session, user_id: uuid.UUID, key: str) -> None:
     """Serialize concurrent creations with the same user and client key until the transaction ends."""
     session.execute(

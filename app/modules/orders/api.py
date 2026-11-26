@@ -17,9 +17,10 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.core.clock import Clock
+from app.core.clock import Clock, get_clock
 from app.core.config import Settings
 from app.core.database import get_session
+from app.core.pagination import PageQuery, PageSizeQuery
 from app.modules.authentication.dependencies import (
     client_ip,
     enforce,
@@ -30,8 +31,15 @@ from app.modules.authentication.dependencies import (
 )
 from app.modules.authentication.rate_limit import RateLimiter, Rule
 from app.modules.orders import admin, confirmation, service
-from app.modules.orders.schemas import ConfirmationPreview, OrderPage, OrderResponse, OrderStatusUpdate
-from app.modules.quotations.api import get_clock
+from app.modules.orders.schemas import (
+    AdminOrderPage,
+    AdminOrderResponse,
+    ConfirmationPreview,
+    OrderPage,
+    OrderResponse,
+    OrderStatusUpdate,
+    OrderStatusValue,
+)
 from app.modules.users.models import User
 
 CONFIRMATIONS_PATH = "/confirmations/"
@@ -97,7 +105,29 @@ def get_order(
     return service.get_owned_order(session, user, order_id)
 
 
-@admin_router.patch("/{order_id}/status", response_model=OrderResponse)
+@admin_router.get("", response_model=AdminOrderPage, summary="All orders with an optional status filter")
+def admin_list_orders(
+    _admin: Annotated[User, Depends(require_admin)],
+    session: SessionDep,
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 20,
+    status: OrderStatusValue | None = None,
+) -> AdminOrderPage:
+    return service.admin_list_page(session, status, page, page_size)
+
+
+@admin_router.get("/{order_id}", response_model=AdminOrderResponse, summary="One order (any customer)")
+def admin_get_order(
+    order_id: uuid.UUID, _admin: Annotated[User, Depends(require_admin)], session: SessionDep
+) -> AdminOrderResponse:
+    return service.admin_get_order(session, order_id)
+
+
+@admin_router.patch(
+    "/{order_id}/status",
+    response_model=OrderResponse,
+    summary="Move an order along its lifecycle (IN_PRODUCTION, COMPLETED, CANCELLED)",
+)
 def update_order_status(
     order_id: uuid.UUID,
     body: OrderStatusUpdate,
