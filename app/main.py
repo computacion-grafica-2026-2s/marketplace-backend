@@ -14,6 +14,8 @@ from app.core.logging import configure_logging
 from app.core.middleware import CorrelationIdMiddleware
 from app.modules.authentication import api as auth_api
 from app.modules.authentication.rate_limit import RateLimiter
+from app.modules.configuration import api as configuration_api
+from app.modules.products import api as products_api
 from app.modules.users import api as users_api
 
 API_PREFIX = "/api/v1"
@@ -41,4 +43,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router, prefix=API_PREFIX)
     app.include_router(auth_api.router, prefix=API_PREFIX)
     app.include_router(users_api.router, prefix=API_PREFIX)
+    app.include_router(products_api.router, prefix=API_PREFIX)
+    app.include_router(configuration_api.router, prefix=API_PREFIX)
     return app

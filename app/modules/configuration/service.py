@@ -1,0 +1,49 @@
+"""Configuration service: loads definitions through the products service and runs the pure domain."""
+
+import uuid
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.modules.configuration import domain
+from app.modules.configuration.domain import ParameterDefinition, TemplateInfo, ValidationResult
+from app.modules.products import service as products_service
+from app.modules.products.models import Product, ProductParameter
+
+
+def to_definition(row: ProductParameter) -> ParameterDefinition:
+    options = tuple(o["value"] for o in row.options) if row.options is not None else None
+    return ParameterDefinition(
+        name=row.name,
+        data_type=row.data_type,
+        display_order=row.display_order,
+        is_required=row.is_required,
+        default_value=row.default_value,
+        min_value=row.min_value,
+        max_value=row.max_value,
+        step_value=row.step_value,
+        unit=row.unit,
+        options=options,
+        inventor_parameter_name=row.inventor_parameter_name,
+    )
+
+
+def template_info(product: Product) -> TemplateInfo:
+    return TemplateInfo(
+        code=product.code,
+        template_id=product.inventor_template_id,
+        template_version=product.inventor_template_version,
+    )
+
+
+def definitions_for(session: Session, product_id: uuid.UUID) -> tuple[Product, list[ParameterDefinition]]:
+    """Catalog product (404 when not visible) and its parameter definitions."""
+    product, rows = products_service.list_parameters(session, product_id)
+    return product, [to_definition(r) for r in rows]
+
+
+def validate_for_product(
+    session: Session, product_id: uuid.UUID, configuration: dict[str, Any]
+) -> ValidationResult:
+    _product, definitions = definitions_for(session, product_id)
+    return domain.validate_configuration(definitions, configuration)
