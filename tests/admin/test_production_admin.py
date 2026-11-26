@@ -219,7 +219,7 @@ def test_new_product_built_through_the_api_is_quoted_by_the_real_calculation(
     assert row.status == "GENERATING_CAD", row.failure_reason
     assert row.estimate_status == "AVAILABLE"
     assert (
-        str(row.estimated_total_duration) == "6.00"
+        str(row.estimated_total_duration) == "5.00"
     )  # 1 assemble + 1 pack + 3 transport (CO rate) + stock on hand
     assert row.total_price is not None
     snapshot_rows = session.execute(

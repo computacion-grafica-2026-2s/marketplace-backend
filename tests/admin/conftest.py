@@ -19,6 +19,13 @@ from app.modules.users.models import User
 from tests.cad.conftest import (  # noqa: F401
     build_client as build_client,
 )
+from tests.cad.conftest import (  # noqa: F401
+    cad_settings,
+    client,
+    pdf_dir,
+    worker,
+    worker_headers,
+)
 from tests.cad.conftest import (
     user_headers as user_headers,
 )
