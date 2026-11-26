@@ -5,7 +5,7 @@ datastore (it also holds the job queue). This repository owns the database schem
 the contract schemas. The design documents live in the platform repository
 (`marketplace-platform`, folder `docs/`).
 
-Status: foundation (task B1), authentication (task B2) plus catalog and configuration (task B3). It contains the project layout,
+Status: foundation (task B1), authentication (task B2), catalog and configuration (task B3) and the planning engine (task B4). It contains the project layout,
 settings, database session, models for all 21 tables, the initial migration, `/api/v1/health` and
 `/api/v1/health/ready`, the error envelope, correlation ids, JSON logging, Dockerfile and CI, and
 the `/api/v1/auth/*` endpoints, the `/api/v1/products*` endpoints and the seed script.
@@ -13,7 +13,7 @@ the `/api/v1/auth/*` endpoints, the `/api/v1/products*` endpoints and the seed s
 ## Stack
 
 Python 3.12 or newer (developed and tested on 3.14), FastAPI, SQLAlchemy 2, Alembic, Pydantic and
-Pydantic Settings, psycopg 3, pytest, httpx, ruff, mypy. Dependencies are pinned in
+Pydantic Settings, psycopg 3, pytest, hypothesis, httpx, ruff, mypy, import-linter. Dependencies are pinned in
 `pyproject.toml` and locked in `uv.lock`.
 
 ## Setup
@@ -101,14 +101,26 @@ What is covered:
   `tests/contract/README.md`).
 - `tests/test_catalog_api.py`: the product endpoints on a seeded database. `tests/test_seed.py`: seed
   idempotency (also through `python -m scripts.seed` run twice), reference versus sample data, admin.
+
+- `tests/production/`: the planning engine. Pure tests need no database (formula, validator G1 to G12,
+  requirements E1 to E6, scheduling scenarios 1 to 14, hypothesis properties, calendar, purity and
+  import-linter). `test_repository.py` needs PostgreSQL (placeholder table and chair rows).
 When the platform's `schema.sql` changes, copy it over `tests/reference/schema.sql` and add a new
 migration revision.
 
 Quality gates (also run in CI, `.github/workflows/ci.yml`):
 
 ```bash
-uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest
+uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run lint-imports && uv run pytest
 ```
+`lint-imports` enforces the contracts in `pyproject.toml` (`[tool.importlinter]`): the production
+domain package imports nothing from fastapi, starlette, sqlalchemy, psycopg, alembic, pydantic,
+`app.core`, `app.infrastructure` or any other module; the feature modules follow the dependency
+direction of `docs/phase3/01-backend-architecture.md` (layers: orders, cad, notifications above
+quotations above configuration, production, inventory above materials, products); nothing under
+`app.core`, `app.modules` or `app.infrastructure` imports `app.main` or `app.workers`. The
+authentication and users modules are not in the layer contract because they already import each
+other. Contracts only cover what holds today; extend them as modules arrive.
 
 ## Authentication
 
@@ -161,6 +173,83 @@ nothing. A product row that exists is reset to the seed values; rows not listed 
 - Reference data (every environment): products `INTERIOR_STUDY`, `EXTERIOR_STUDY`, `MUSIC_BOX`, `DRONE_CHASSIS` (SELLABLE, template ids `interior-study`, `exterior-study`, `music-box`, `drone-chassis`, version `PLACEHOLDER-1`) and `TABLE`, `CHAIR` (COMPONENT), 2 or 3 parameters per sellable product (11 in total) and the `INTERIOR_STUDY` components `table` and `chair` (`quantity_formula` `1`).
 - Sample data (only when `APP_ENV` is `development` or `test`): an `ADMIN` user from `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` when both are set (password at least 12 characters, not `replace_me`). An existing account with that email is never modified. No customer is created.
 - **Every catalog value is PLACEHOLDER** (marked in descriptions, display names and option labels). Replace it with real data before real use. Materials, operations, prices and transport rates are not seeded yet.
+
+## Planning engine
+
+Task B4. Pure domain code in `app/modules/production/domain/` (no database, HTTP or `float`), plus a
+read-only adapter `app/modules/production/repository.py` that loads the domain structures from the
+tables. Specification: `docs/phase1/02-bom-operations-dag.md`, `docs/phase2/01-requirements-and-pricing.md`
+and `docs/phase2/02-scheduling-engine.md` of the platform repository. Nothing calls it yet (B5 will).
+
+| File | Content |
+|---|---|
+| `formula.py` | Custom tokenizer and recursive-descent parser. No `eval`, `exec` or `ast` on user text. `parse_quantity`, `parse_condition`, `check_formula` |
+| `validation.py`, `expansion.py` | Rules V1 to V8 (`validate_product`, `validate_expanded`), `expand_product` |
+| `requirements.py` | `compute_requirements`, `build_schedule_graph` (generated procurement nodes) |
+| `scheduling.py` | `schedule`: Kahn order, CPM, unknown propagation, fallbacks, critical paths, stage breakdown |
+| `working_calendar.py` | Working-day calendar, Day 0 rule, `delivery_date` |
+| `planning.py` | `plan_quotation`: the whole pipeline in one call |
+| `model.py`, `errors.py`, `graph.py` | Frozen dataclasses (Decimal only), error types, graph helpers |
+
+Callers (B5) map `DagValidationError`, `FormulaError` and `PlanningDataError` to `FAILED`, and an
+`UNAVAILABLE` estimate to `REQUIRES_REVIEW`. `known_lower_bound_days` is a lower bound only and is never
+a delivery time.
+
+Design decisions where the documents are silent (each is also in the docstring of its module):
+
+1. **Identifiers.** Domain ids are `str` (the adapter uses `str(uuid)`). Structures are frozen
+   dataclasses, not Pydantic models.
+2. **Node key.** The ids of the component rows on the path, then the operation id, joined by `/`
+   (`<component id>/<operation id>`; the product's own operations have just the operation id). The same
+   catalog component used twice gives two instances. Procurement nodes use `procurement:<material id>`.
+   The tie-break "lowest node key" is plain string order of these keys. The document says the chosen
+   critical path of the table and chair example is T1, F1, F2, F3. With the literal ids `T1` and `C1`
+   the key order would pick `C1` (`C` sorts before `T`), so the tests use component ids `c1-table` and
+   `c2-chair` that sort the table first. With real UUIDs the choice is deterministic but arbitrary. Only
+   the stage breakdown of tied paths can change with it, never the total.
+3. **Unknown durations in ES/EF.** An unknown node has `duration_days = None` and `ef = None`, and keeps
+   its `es` when all predecessors are known. Everything downstream has `es = ef = None`. The status is
+   `UNAVAILABLE` whenever any duration is unknown after fallbacks. Then `total_days`, the critical path and
+   the breakdown are empty, and only `known_lower_bound_days` is filled (unknown counted as 0).
+4. **Critical paths.** All tied paths are recorded, capped at 100 (`critical_paths_truncated` says so).
+   The chosen path starts at the terminal with the lowest key among those with `EF == total` and walks to the
+   predecessor with the lowest key among those with `EF == ES`. The breakdown always has the five stages
+   (zero when absent) and sums to the total.
+5. **Fallbacks** are looked up by node type (`OperationType`) and apply only to unknown durations. Used
+   nodes are flagged `used_fallback`.
+6. **Terminal rule V5** on an expanded graph: no node is `NO_TERMINAL`. Otherwise the terminals must be
+   exactly one `TRANSPORTATION` node with a `PACKAGING` node upstream, else `BAD_TERMINAL`. Applies to
+   `SELLABLE` products only. `expand_product` does not enforce V5 (`validate_expanded` and `plan_quotation`
+   do), so an emptied graph is reported on its own.
+7. **Formula language.** `parse_quantity` accepts the arithmetic grammar only, `parse_condition` the
+   boolean grammar and must give a boolean. Bare identifiers parse but always fail with
+   `UNKNOWN_IDENTIFIER` (no constants exist). Booleans count 1 and 0 in arithmetic. `and`, `or`, `not`
+   accept booleans only and short-circuit. `not` binds tighter than `and`, `and` tighter than `or`, and
+   comparisons do not chain. Numbers have no exponent. `round(x, n)` rounds half up, `n` from 0 to 12.
+   Only the final quantity must be non-negative. Limits: 1000 characters, nesting depth 50. Arithmetic
+   uses a local 28-digit `decimal` context.
+8. **Multiplicity** 0 removes the component's operations (edges reconnected, no material demand), like a
+   skipped operation. A negative multiplicity fails with `NEGATIVE_RESULT`.
+9. **Consumers.** An operation consumes a material only when its quantity (formula x multiplicity) is
+   above zero. A zero quantity creates no procurement edge.
+10. **Terminals of a component** are its operations without an outgoing dependency to another operation of
+    the same component instance. They are computed before skipped operations are removed, so a skipped
+    terminal is bridged by the reconnection rule.
+11. **Validation details.** A dependency that touches an unknown or inactive operation is `ORPHAN_EDGE`.
+    One that joins two products (also one whose other end is outside the loaded catalog) is
+    `CROSS_PRODUCT_EDGE`. A component input that refers to an inactive or unknown component is
+    `ORPHAN_EDGE`, and to a component of another product `CROSS_PRODUCT_EDGE`. `validate_product` does not
+    evaluate conditions (everything counts as active, multiplicity 1) and checks V8 parameter names only
+    when a set of names is passed.
+12. **Calendar.** Weekdays follow `date.weekday()` (Monday is 0). A holiday on the first candidate day moves
+    Day 0 on. `to_snapshot` returns the dict meant for `assumptions_snapshot`.
+13. **Repository adapter.** Read-only. Loads inactive operations and components (the domain ignores them
+    and reports edges to them) and follows only active catalog components. It reads the `products` and
+    `materials` models directly (allowed by the layer contract, since `production` sits above both).
+    Transport rates and prices are not read there.
+
+Property tests use Hypothesis with 300 examples per property and no deadline.
+
 ## Layout
 
 ```text
@@ -191,5 +280,4 @@ return a generic `INTERNAL_ERROR` and are logged server-side only.
 
 ## Not yet implemented
 
-Password recovery, quotation and order endpoints, admin endpoints, materials/operations/price seed data, workers, import-boundary lint rule (CI check listed
-in the platform's phase 4 document).
+Password recovery, quotation and order endpoints, admin endpoints, materials/operations/price seed data, workers. The planning engine (above) is not yet called by any endpoint or job: that is task B5.
