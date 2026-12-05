@@ -86,7 +86,7 @@ def test_the_confirmation_email_has_the_order_data(
     assert message.attachments == ()
     for body in (message.text_body, message.html_body):
         assert str(order.id) in body
-        assert "Interior study" in body
+        assert "Estudio interior" in body
         assert "2026-11-25 09:00 UTC" in body
         assert str(quotation.estimated_delivery_date) in body
         assert "not a carrier commitment" in body

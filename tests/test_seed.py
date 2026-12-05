@@ -279,7 +279,12 @@ def test_cli_runs_twice_without_duplicates(empty_db: URL) -> None:
         assert ADMIN_PASSWORD not in result.stdout + result.stderr
     engine = create_engine(empty_db)
     with Session(engine) as session:
-        assert counts(session) == {"products": 6, "parameters": 11, "components": 2, "users": 1}
+        assert counts(session) == {
+            "products": TOTAL_PRODUCTS,
+            "parameters": TOTAL_PARAMETERS,
+            "components": TOTAL_COMPONENTS,
+            "users": 1,
+        }
     engine.dispose()
 
 
