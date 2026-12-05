@@ -173,7 +173,7 @@ def test_parameters_for_interior_study(client: TestClient, auth: dict[str, str],
     width = params[0]
     assert width == {
         "name": "table_width",
-        "display_name": "Table width (PLACEHOLDER)",
+        "display_name": "Ancho de la mesa",
         "data_type": "NUMBER",
         "default_value": "1200",
         "min_value": "800",
@@ -185,8 +185,8 @@ def test_parameters_for_interior_study(client: TestClient, auth: dict[str, str],
         "display_order": 10,
     }
     assert params[1]["options"] == [
-        {"value": "oak", "label": "Oak (PLACEHOLDER)"},
-        {"value": "walnut", "label": "Walnut (PLACEHOLDER)"},
+        {"value": "oak", "label": "Roble"},
+        {"value": "walnut", "label": "Nogal"},
     ]
     assert params[2]["default_value"] is False
     assert "inventor_parameter_name" not in width

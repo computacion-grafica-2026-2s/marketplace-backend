@@ -97,7 +97,7 @@ def test_the_email_content_comes_from_the_snapshot(
     quotation = quotation_row(session, prepared.quotation_id)
     body = message.text_body
     assert f"Total: {quotation.total_price} USD" in body
-    assert "Product: " in body and "Table width" in body  # display name of the parameter definition
+    assert "Product: " in body and "Ancho de la mesa" in body  # display name of the parameter definition
     assert "1200" in body and "oak" in body.lower()
     assert "Estimated delivery date:" in body
     assert "not a carrier commitment" in body
