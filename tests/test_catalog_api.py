@@ -20,7 +20,20 @@ from scripts import seed
 from tests import db_utils
 from tests.test_configuration_domain import cad_job, schema_errors
 
-SELLABLE = {"INTERIOR_STUDY", "EXTERIOR_STUDY", "MUSIC_BOX", "DRONE_CHASSIS"}
+SELLABLE = {
+    "INTERIOR_STUDY",
+    "INTERIOR_COMPACT",
+    "INTERIOR_WIDE",
+    "EXTERIOR_STUDY",
+    "EXTERIOR_PERGOLA",
+    "EXTERIOR_GAZEBO",
+    "MUSIC_BOX_SMALL",
+    "MUSIC_BOX",
+    "MUSIC_BOX_LARGE",
+    "DRONE_CHASSIS",
+    "DRONE_CHASSIS_LIGHT",
+    "DRONE_CHASSIS_HEAVY",
+}
 PRODUCTS = f"{API_PREFIX}/products"
 
 
@@ -79,12 +92,12 @@ def error_code(response: Any) -> str:
 # ---------------------------------------------------------------- GET /products
 
 
-def test_list_returns_exactly_the_four_sellable_products(client: TestClient, auth: dict[str, str]) -> None:
+def test_list_returns_exactly_the_sellable_products(client: TestClient, auth: dict[str, str]) -> None:
     response = client.get(PRODUCTS, headers=auth)
     assert response.status_code == 200
     body = response.json()
     assert {p["code"] for p in body} == SELLABLE
-    assert len(body) == 4
+    assert len(body) == len(SELLABLE)
     assert {"TABLE", "CHAIR"}.isdisjoint(p["code"] for p in body)
     assert set(body[0]) == {"id", "code", "name", "description", "category", "image_reference"}
     assert all("PLACEHOLDER" in p["description"] for p in body)
@@ -103,7 +116,7 @@ def test_inactive_products_are_hidden_and_restored(
     finally:
         product.is_active = True
         db.commit()
-    assert len(client.get(PRODUCTS, headers=auth).json()) == 4
+    assert len(client.get(PRODUCTS, headers=auth).json()) == len(SELLABLE)
 
 
 def test_get_product(client: TestClient, auth: dict[str, str], db: Session) -> None:

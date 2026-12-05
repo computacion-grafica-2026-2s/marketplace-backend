@@ -79,6 +79,7 @@ class ProductSpec:
     name: str
     description: str
     product_type: str
+    category: str | None = None
     template_id: str | None = None
     parameters: list[ParamSpec] = field(default_factory=list)
     components: list[ComponentSpec] = field(default_factory=list)
@@ -89,29 +90,31 @@ def _d(value: str) -> Decimal:
 
 
 CATALOG: list[ProductSpec] = [
-    # Components first: INTERIOR_STUDY refers to them.
+    # Componentes primero: ESTUDIO_INTERIOR los referencia (codes internos, el cliente no los ve).
     ProductSpec(
         code="TABLE",
-        name="Table",
-        description=f"PLACEHOLDER component of INTERIOR_STUDY. {PLACEHOLDER_NOTE}",
+        name="Mesa",
+        description=f"Componente PLACEHOLDER del estudio interior. {PLACEHOLDER_NOTE}",
         product_type="COMPONENT",
     ),
     ProductSpec(
         code="CHAIR",
-        name="Chair",
-        description=f"PLACEHOLDER component of INTERIOR_STUDY. {PLACEHOLDER_NOTE}",
+        name="Silla",
+        description=f"Componente PLACEHOLDER del estudio interior. {PLACEHOLDER_NOTE}",
         product_type="COMPONENT",
     ),
+    # ---------------- Categoría: Mueble interior ----------------
     ProductSpec(
         code="INTERIOR_STUDY",
-        name="Interior study",
-        description=f"PLACEHOLDER product: a study table with a chair. {PLACEHOLDER_NOTE}",
+        name="Estudio interior",
+        description=f"Mesa de estudio con silla. {PLACEHOLDER_NOTE}",
         product_type="SELLABLE",
+        category="MUEBLE_INTERIOR",
         template_id="interior-study",
         parameters=[
             ParamSpec(
                 "table_width",
-                "Table width (PLACEHOLDER)",
+                "Ancho de la mesa",
                 "NUMBER",
                 "Table_Width",
                 default_value=1200,
@@ -122,18 +125,18 @@ CATALOG: list[ProductSpec] = [
             ),
             ParamSpec(
                 "wood_finish",
-                "Wood finish (PLACEHOLDER)",
+                "Acabado de madera",
                 "ENUM",
                 "Wood_Finish",
                 default_value="oak",
                 options=[
-                    {"value": "oak", "label": "Oak (PLACEHOLDER)"},
-                    {"value": "walnut", "label": "Walnut (PLACEHOLDER)"},
+                    {"value": "oak", "label": "Roble"},
+                    {"value": "walnut", "label": "Nogal"},
                 ],
             ),
             ParamSpec(
                 "has_drawer",
-                "Drawer (PLACEHOLDER)",
+                "Cajón",
                 "BOOLEAN",
                 "Has_Drawer",
                 default_value=False,
@@ -143,15 +146,81 @@ CATALOG: list[ProductSpec] = [
         components=[ComponentSpec("table", "TABLE"), ComponentSpec("chair", "CHAIR")],
     ),
     ProductSpec(
-        code="EXTERIOR_STUDY",
-        name="Exterior study",
-        description=f"PLACEHOLDER product: a garden studio. {PLACEHOLDER_NOTE}",
+        code="INTERIOR_COMPACT",
+        name="Escritorio compacto",
+        description=f"Escritorio compacto para espacios pequeños. {PLACEHOLDER_NOTE}",
         product_type="SELLABLE",
+        category="MUEBLE_INTERIOR",
+        template_id="interior-study",
+        parameters=[
+            ParamSpec(
+                "table_width",
+                "Ancho de la mesa",
+                "NUMBER",
+                "Table_Width",
+                default_value=900,
+                min_value=_d("800"),
+                max_value=_d("2000"),
+                step_value=_d("10"),
+                unit="mm",
+            ),
+            ParamSpec(
+                "wood_finish",
+                "Acabado de madera",
+                "ENUM",
+                "Wood_Finish",
+                default_value="oak",
+                options=[
+                    {"value": "oak", "label": "Roble"},
+                    {"value": "walnut", "label": "Nogal"},
+                ],
+            ),
+        ],
+    ),
+    ProductSpec(
+        code="INTERIOR_WIDE",
+        name="Mesa amplia",
+        description=f"Mesa de estudio amplia. {PLACEHOLDER_NOTE}",
+        product_type="SELLABLE",
+        category="MUEBLE_INTERIOR",
+        template_id="interior-study",
+        parameters=[
+            ParamSpec(
+                "table_width",
+                "Ancho de la mesa",
+                "NUMBER",
+                "Table_Width",
+                default_value=1600,
+                min_value=_d("800"),
+                max_value=_d("2000"),
+                step_value=_d("10"),
+                unit="mm",
+            ),
+            ParamSpec(
+                "wood_finish",
+                "Acabado de madera",
+                "ENUM",
+                "Wood_Finish",
+                default_value="walnut",
+                options=[
+                    {"value": "oak", "label": "Roble"},
+                    {"value": "walnut", "label": "Nogal"},
+                ],
+            ),
+        ],
+    ),
+    # ---------------- Categoría: Mueble exterior ----------------
+    ProductSpec(
+        code="EXTERIOR_STUDY",
+        name="Estudio de jardín",
+        description=f"Estudio de jardín estándar. {PLACEHOLDER_NOTE}",
+        product_type="SELLABLE",
+        category="MUEBLE_EXTERIOR",
         template_id="exterior-study",
         parameters=[
             ParamSpec(
                 "wall_length",
-                "Wall length (PLACEHOLDER)",
+                "Largo de pared",
                 "NUMBER",
                 "Wall_Length",
                 default_value=3000,
@@ -162,27 +231,134 @@ CATALOG: list[ProductSpec] = [
             ),
             ParamSpec(
                 "roof_style",
-                "Roof style (PLACEHOLDER)",
+                "Estilo de techo",
                 "ENUM",
                 "Roof_Style",
                 default_value="flat",
                 options=[
-                    {"value": "flat", "label": "Flat (PLACEHOLDER)"},
-                    {"value": "pitched", "label": "Pitched (PLACEHOLDER)"},
+                    {"value": "flat", "label": "Plano"},
+                    {"value": "pitched", "label": "Inclinado"},
                 ],
             ),
         ],
     ),
     ProductSpec(
-        code="MUSIC_BOX",
-        name="Music box",
-        description=f"PLACEHOLDER product: a wooden music box. {PLACEHOLDER_NOTE}",
+        code="EXTERIOR_PERGOLA",
+        name="Pérgola",
+        description=f"Pérgola de jardín. {PLACEHOLDER_NOTE}",
         product_type="SELLABLE",
+        category="MUEBLE_EXTERIOR",
+        template_id="exterior-study",
+        parameters=[
+            ParamSpec(
+                "wall_length",
+                "Largo de pared",
+                "NUMBER",
+                "Wall_Length",
+                default_value=4000,
+                min_value=_d("2000"),
+                max_value=_d("6000"),
+                step_value=_d("50"),
+                unit="mm",
+            ),
+            ParamSpec(
+                "roof_style",
+                "Estilo de techo",
+                "ENUM",
+                "Roof_Style",
+                default_value="pitched",
+                options=[
+                    {"value": "flat", "label": "Plano"},
+                    {"value": "pitched", "label": "Inclinado"},
+                ],
+            ),
+        ],
+    ),
+    ProductSpec(
+        code="EXTERIOR_GAZEBO",
+        name="Glorieta",
+        description=f"Glorieta de jardín. {PLACEHOLDER_NOTE}",
+        product_type="SELLABLE",
+        category="MUEBLE_EXTERIOR",
+        template_id="exterior-study",
+        parameters=[
+            ParamSpec(
+                "wall_length",
+                "Largo de pared",
+                "NUMBER",
+                "Wall_Length",
+                default_value=5000,
+                min_value=_d("2000"),
+                max_value=_d("6000"),
+                step_value=_d("50"),
+                unit="mm",
+            ),
+            ParamSpec(
+                "roof_style",
+                "Estilo de techo",
+                "ENUM",
+                "Roof_Style",
+                default_value="pitched",
+                options=[
+                    {"value": "flat", "label": "Plano"},
+                    {"value": "pitched", "label": "Inclinado"},
+                ],
+            ),
+        ],
+    ),
+    # ---------------- Categoría: Caja musical ----------------
+    ProductSpec(
+        code="MUSIC_BOX_SMALL",
+        name="Caja musical pequeña",
+        description=f"Caja musical de madera, tamaño pequeño. {PLACEHOLDER_NOTE}",
+        product_type="SELLABLE",
+        category="CAJA_MUSICAL",
         template_id="music-box",
         parameters=[
             ParamSpec(
                 "box_width",
-                "Box width (PLACEHOLDER)",
+                "Ancho de la caja",
+                "NUMBER",
+                "Box_Width",
+                default_value=90,
+                min_value=_d("80"),
+                max_value=_d("200"),
+                step_value=_d("5"),
+                unit="mm",
+            ),
+            ParamSpec(
+                "tune",
+                "Melodía",
+                "ENUM",
+                "Tune",
+                default_value="waltz",
+                options=[
+                    {"value": "waltz", "label": "Vals"},
+                    {"value": "lullaby", "label": "Canción de cuna"},
+                    {"value": "march", "label": "Marcha"},
+                ],
+            ),
+            ParamSpec(
+                "engraving",
+                "Grabado",
+                "BOOLEAN",
+                "Has_Engraving",
+                default_value=False,
+                is_required=False,
+            ),
+        ],
+    ),
+    ProductSpec(
+        code="MUSIC_BOX",
+        name="Caja musical clásica",
+        description=f"Caja musical de madera, tamaño mediano. {PLACEHOLDER_NOTE}",
+        product_type="SELLABLE",
+        category="CAJA_MUSICAL",
+        template_id="music-box",
+        parameters=[
+            ParamSpec(
+                "box_width",
+                "Ancho de la caja",
                 "NUMBER",
                 "Box_Width",
                 default_value=120,
@@ -193,19 +369,19 @@ CATALOG: list[ProductSpec] = [
             ),
             ParamSpec(
                 "tune",
-                "Tune (PLACEHOLDER)",
+                "Melodía",
                 "ENUM",
                 "Tune",
                 default_value="waltz",
                 options=[
-                    {"value": "waltz", "label": "Waltz (PLACEHOLDER)"},
-                    {"value": "lullaby", "label": "Lullaby (PLACEHOLDER)"},
-                    {"value": "march", "label": "March (PLACEHOLDER)"},
+                    {"value": "waltz", "label": "Vals"},
+                    {"value": "lullaby", "label": "Canción de cuna"},
+                    {"value": "march", "label": "Marcha"},
                 ],
             ),
             ParamSpec(
                 "engraving",
-                "Engraving (PLACEHOLDER)",
+                "Grabado",
                 "BOOLEAN",
                 "Has_Engraving",
                 default_value=False,
@@ -214,15 +390,58 @@ CATALOG: list[ProductSpec] = [
         ],
     ),
     ProductSpec(
-        code="DRONE_CHASSIS",
-        name="Drone chassis",
-        description=f"PLACEHOLDER product: a quadcopter frame. {PLACEHOLDER_NOTE}",
+        code="MUSIC_BOX_LARGE",
+        name="Caja musical grande",
+        description=f"Caja musical de madera, tamaño grande. {PLACEHOLDER_NOTE}",
         product_type="SELLABLE",
+        category="CAJA_MUSICAL",
+        template_id="music-box",
+        parameters=[
+            ParamSpec(
+                "box_width",
+                "Ancho de la caja",
+                "NUMBER",
+                "Box_Width",
+                default_value=180,
+                min_value=_d("80"),
+                max_value=_d("200"),
+                step_value=_d("5"),
+                unit="mm",
+            ),
+            ParamSpec(
+                "tune",
+                "Melodía",
+                "ENUM",
+                "Tune",
+                default_value="march",
+                options=[
+                    {"value": "waltz", "label": "Vals"},
+                    {"value": "lullaby", "label": "Canción de cuna"},
+                    {"value": "march", "label": "Marcha"},
+                ],
+            ),
+            ParamSpec(
+                "engraving",
+                "Grabado",
+                "BOOLEAN",
+                "Has_Engraving",
+                default_value=True,
+                is_required=False,
+            ),
+        ],
+    ),
+    # ---------------- Categoría: Chasis dron ----------------
+    ProductSpec(
+        code="DRONE_CHASSIS",
+        name="Chasis dron mediano",
+        description=f"Chasis de cuadricóptero, tamaño mediano. {PLACEHOLDER_NOTE}",
+        product_type="SELLABLE",
+        category="CHASIS_DRON",
         template_id="drone-chassis",
         parameters=[
             ParamSpec(
                 "arm_length",
-                "Arm length (PLACEHOLDER)",
+                "Largo del brazo",
                 "NUMBER",
                 "Arm_Length",
                 default_value=250,
@@ -233,7 +452,7 @@ CATALOG: list[ProductSpec] = [
             ),
             ParamSpec(
                 "arm_count",
-                "Number of arms (PLACEHOLDER)",
+                "Número de brazos",
                 "INTEGER",
                 "Arm_Count",
                 default_value=4,
@@ -244,13 +463,99 @@ CATALOG: list[ProductSpec] = [
             ),
             ParamSpec(
                 "frame_material",
-                "Frame material (PLACEHOLDER)",
+                "Material del chasis",
                 "ENUM",
                 "Frame_Material",
                 default_value="carbon_fiber",
                 options=[
-                    {"value": "carbon_fiber", "label": "Carbon fiber (PLACEHOLDER)"},
-                    {"value": "aluminium", "label": "Aluminium (PLACEHOLDER)"},
+                    {"value": "carbon_fiber", "label": "Fibra de carbono"},
+                    {"value": "aluminium", "label": "Aluminio"},
+                ],
+            ),
+        ],
+    ),
+    ProductSpec(
+        code="DRONE_CHASSIS_LIGHT",
+        name="Chasis dron ligero de carreras",
+        description=f"Chasis de dron ligero para carreras. {PLACEHOLDER_NOTE}",
+        product_type="SELLABLE",
+        category="CHASIS_DRON",
+        template_id="drone-chassis",
+        parameters=[
+            ParamSpec(
+                "arm_length",
+                "Largo del brazo",
+                "NUMBER",
+                "Arm_Length",
+                default_value=180,
+                min_value=_d("100"),
+                max_value=_d("250"),
+                step_value=_d("10"),
+                unit="mm",
+            ),
+            ParamSpec(
+                "arm_count",
+                "Número de brazos",
+                "INTEGER",
+                "Arm_Count",
+                default_value=4,
+                min_value=_d("4"),
+                max_value=_d("4"),
+                step_value=_d("1"),
+                is_required=False,
+            ),
+            ParamSpec(
+                "frame_material",
+                "Material del chasis",
+                "ENUM",
+                "Frame_Material",
+                default_value="carbon_fiber",
+                options=[
+                    {"value": "carbon_fiber", "label": "Fibra de carbono"},
+                    {"value": "aluminium", "label": "Aluminio"},
+                ],
+            ),
+        ],
+    ),
+    ProductSpec(
+        code="DRONE_CHASSIS_HEAVY",
+        name="Chasis dron pesado de carga",
+        description=f"Chasis de dron pesado para carga. {PLACEHOLDER_NOTE}",
+        product_type="SELLABLE",
+        category="CHASIS_DRON",
+        template_id="drone-chassis",
+        parameters=[
+            ParamSpec(
+                "arm_length",
+                "Largo del brazo",
+                "NUMBER",
+                "Arm_Length",
+                default_value=350,
+                min_value=_d("250"),
+                max_value=_d("400"),
+                step_value=_d("10"),
+                unit="mm",
+            ),
+            ParamSpec(
+                "arm_count",
+                "Número de brazos",
+                "INTEGER",
+                "Arm_Count",
+                default_value=6,
+                min_value=_d("6"),
+                max_value=_d("8"),
+                step_value=_d("2"),
+                is_required=False,
+            ),
+            ParamSpec(
+                "frame_material",
+                "Material del chasis",
+                "ENUM",
+                "Frame_Material",
+                default_value="aluminium",
+                options=[
+                    {"value": "carbon_fiber", "label": "Fibra de carbono"},
+                    {"value": "aluminium", "label": "Aluminio"},
                 ],
             ),
         ],
@@ -265,7 +570,7 @@ def _upsert_product(session: Session, spec: ProductSpec) -> Product:
         session.add(product)
     product.name = spec.name
     product.description = spec.description
-    product.category = "PLACEHOLDER"
+    product.category = spec.category or "PLACEHOLDER"
     product.product_type = spec.product_type
     product.inventor_template_id = spec.template_id
     product.inventor_template_version = TEMPLATE_VERSION if spec.template_id else None
@@ -395,7 +700,20 @@ DEPENDENCIES: list[tuple[str, str, str]] = [
     ("INTERIOR_STUDY", "F2 Packaging", "F3 Transportation"),
 ]
 # The other sellable products get a minimal valid chain (assembly, packaging, transportation), no materials.
-for _code in ("EXTERIOR_STUDY", "MUSIC_BOX", "DRONE_CHASSIS"):
+# INTERIOR_STUDY already has its own chain above (it uses components), so it is not in this list.
+for _code in (
+    "INTERIOR_COMPACT",
+    "INTERIOR_WIDE",
+    "EXTERIOR_STUDY",
+    "EXTERIOR_PERGOLA",
+    "EXTERIOR_GAZEBO",
+    "MUSIC_BOX_SMALL",
+    "MUSIC_BOX",
+    "MUSIC_BOX_LARGE",
+    "DRONE_CHASSIS",
+    "DRONE_CHASSIS_LIGHT",
+    "DRONE_CHASSIS_HEAVY",
+):
     OPERATIONS += [
         OperationSpec(_code, "Assembly (PLACEHOLDER)", "ASSEMBLY", _d("1"), sequence_hint=10),
         OperationSpec(_code, "Packaging (PLACEHOLDER)", "PACKAGING", _d("1"), sequence_hint=20),
