@@ -306,7 +306,13 @@ def test_seeded_products_map_to_a_valid_cad_job(db: Session, code: str) -> None:
     parts = domain.map_to_cad_parts(service.template_info(product), definitions, result.normalized)
     assert schema_errors(cad_job(parts)) == []
     assert 2 <= len(parts["parameters"]) <= 4
-    assert parts["product"]["template_id"] == code.lower().replace("_", "-")
+    # Variants share one of the four Inventor templates (the CAD worker allowlist).
+    assert parts["product"]["template_id"] in {
+        "interior-study",
+        "exterior-study",
+        "music-box",
+        "drone-chassis",
+    }
 
 
 def test_interior_study_cad_parameter_uses_the_platform_example(db: Session) -> None:
