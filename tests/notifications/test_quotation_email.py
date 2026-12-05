@@ -98,7 +98,7 @@ def test_the_email_content_comes_from_the_snapshot(
     body = message.text_body
     assert f"Total: {quotation.total_price} USD" in body
     assert "Product: " in body and "Ancho de la mesa" in body  # display name of the parameter definition
-    assert "1200" in body and "oak" in body.lower()
+    assert "1200" in body and "roble" in body.lower()  # ENUM shown by its label (oak -> Roble)
     assert "Estimated delivery date:" in body
     assert "not a carrier commitment" in body
     assert re.search(r"expires on \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC", body)
