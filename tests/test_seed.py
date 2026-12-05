@@ -20,7 +20,27 @@ from app.modules.users.models import User
 from scripts import seed
 from tests import db_utils
 
-SELLABLE_CODES = {"INTERIOR_STUDY", "EXTERIOR_STUDY", "MUSIC_BOX", "DRONE_CHASSIS"}
+SELLABLE_CODES = {
+    "INTERIOR_STUDY",
+    "INTERIOR_COMPACT",
+    "INTERIOR_WIDE",
+    "EXTERIOR_STUDY",
+    "EXTERIOR_PERGOLA",
+    "EXTERIOR_GAZEBO",
+    "MUSIC_BOX_SMALL",
+    "MUSIC_BOX",
+    "MUSIC_BOX_LARGE",
+    "DRONE_CHASSIS",
+    "DRONE_CHASSIS_LIGHT",
+    "DRONE_CHASSIS_HEAVY",
+}
+COMPONENT_CODES = {"TABLE", "CHAIR"}
+# Every sellable product maps to one of these four Inventor templates (variants share a template).
+VALID_TEMPLATE_IDS = {"interior-study", "exterior-study", "music-box", "drone-chassis"}
+# Catalog totals (12 sellable + 2 components, and the parameters across all of them).
+TOTAL_PRODUCTS = 14
+TOTAL_PARAMETERS = 31
+TOTAL_COMPONENTS = 2
 ADMIN_EMAIL = "seed-admin@example.invalid"
 ADMIN_PASSWORD = "a-long-seed-password"
 
@@ -61,7 +81,12 @@ def test_reference_data_is_idempotent(empty_db: URL) -> None:
         assert {p.code: p.id for p in session.scalars(select(Product))} == ids
     engine.dispose()
     assert first == second
-    assert first == {"products": 6, "parameters": 11, "components": 2, "users": 0}
+    assert first == {
+        "products": TOTAL_PRODUCTS,
+        "parameters": TOTAL_PARAMETERS,
+        "components": TOTAL_COMPONENTS,
+        "users": 0,
+    }
 
 
 def test_catalog_content(empty_db: URL) -> None:
@@ -70,19 +95,20 @@ def test_catalog_content(empty_db: URL) -> None:
         seed.seed_reference_data(session)
         session.commit()
         products = {p.code: p for p in session.scalars(select(Product))}
-        assert set(products) == SELLABLE_CODES | {"TABLE", "CHAIR"}
+        assert set(products) == SELLABLE_CODES | COMPONENT_CODES
         for code in SELLABLE_CODES:
             product = products[code]
             assert product.product_type == "SELLABLE"
-            assert product.inventor_template_id == code.lower().replace("_", "-")
+            # Variants share one of the four Inventor templates (the worker allowlist).
+            assert product.inventor_template_id in VALID_TEMPLATE_IDS
             assert product.inventor_template_version == "PLACEHOLDER-1"
+            assert product.category is not None and product.category != "PLACEHOLDER"
             assert product.description is not None
             assert "PLACEHOLDER" in product.description
             params = list(
                 session.scalars(select(ProductParameter).where(ProductParameter.product_id == product.id))
             )
             assert 2 <= len(params) <= 4
-            assert all("PLACEHOLDER" in p.display_name for p in params)
         for code in ("TABLE", "CHAIR"):
             assert products[code].product_type == "COMPONENT"
             assert products[code].inventor_template_id is None
@@ -134,8 +160,8 @@ def test_seed_updates_changed_rows_instead_of_duplicating(empty_db: URL) -> None
         seed.seed_reference_data(session)
         session.commit()
         session.refresh(table)
-        assert table.name == "Table"
-        assert counts(session)["products"] == 6
+        assert table.name == "Mesa"
+        assert counts(session)["products"] == TOTAL_PRODUCTS
     engine.dispose()
 
 
@@ -154,7 +180,7 @@ def test_sample_data_creates_admin_once(empty_db: URL, settings: Settings) -> No
         assert (admin.email, admin.role, admin.is_active) == (ADMIN_EMAIL, "ADMIN", True)
         assert admin.password_hash != ADMIN_PASSWORD
         assert passwords.verify_password(admin.password_hash, ADMIN_PASSWORD)
-        assert counts(session)["products"] == 6
+        assert counts(session)["products"] == TOTAL_PRODUCTS
     engine.dispose()
 
 
@@ -201,7 +227,7 @@ def test_sample_data_does_not_run_outside_development_and_test(
     with Session(engine) as session:
         seed.run(session, configured)
         assert counts(session)["users"] == 0
-        assert counts(session)["products"] == 6  # reference data still runs
+        assert counts(session)["products"] == TOTAL_PRODUCTS  # reference data still runs
         with pytest.raises(seed.SeedError):
             seed.seed_sample_data(session, configured)  # and cannot be forced
     engine.dispose()

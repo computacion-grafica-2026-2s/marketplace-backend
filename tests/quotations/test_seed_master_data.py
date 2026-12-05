@@ -99,7 +99,8 @@ def test_sample_master_data_content(empty_db: URL, settings: Settings) -> None:
 
         operations = list(session.scalars(select(ProductionOperation)))
         by_name = {op.name: op for op in operations}
-        assert len(operations) == 14  # 5 for the table and chair example, 3 for each of the other products
+        # 5 for the table and chair example (INTERIOR_STUDY), 3 for each of the 11 other sellable products.
+        assert len(operations) == 38
         t1, c1 = by_name["T1 Table fabrication"], by_name["C1 Chair fabrication"]
         assert (t1.operation_type, t1.duration_days) == ("FABRICATION", D("5"))
         assert (c1.operation_type, c1.duration_days) == ("FABRICATION", D("3"))
@@ -123,7 +124,8 @@ def test_sample_master_data_content(empty_db: URL, settings: Settings) -> None:
             ("F1 Final assembly", "FASTENERS"): "16",
         }
         assert count(session, OperationComponentInput) == 2  # table and chair into F1
-        assert count(session, OperationDependency) == 8  # F1>F2>F3 and a chain for each other product
+        # INTERIOR_STUDY (F1>F2, F2>F3) plus 2 dependencies for each of the 11 other sellable products.
+        assert count(session, OperationDependency) == 24
     engine.dispose()
 
 
