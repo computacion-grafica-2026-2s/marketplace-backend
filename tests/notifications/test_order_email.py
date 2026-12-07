@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.infrastructure.email.fake import FakeEmailSender
 from app.infrastructure.job_queue import queue as jq
 from app.infrastructure.job_queue.policy import SEND_ORDER_CONFIRMATION_EMAIL, WORKER_BACKEND
-from app.modules.notifications import order_email
+from app.modules.notifications import order_email, rendering
 from app.modules.notifications.models import EmailLog
 from app.modules.orders.models import Order
 from app.modules.quotations.models import Quotation
@@ -82,14 +82,16 @@ def test_the_confirmation_email_has_the_order_data(
     assert reload_job(session, job_id).status == "SUCCEEDED"
     (message,) = sender.sent
     quotation = session.scalars(select(Quotation).where(Quotation.id == prepared.quotation_id)).one()
-    assert message.subject == f"Your order {str(order.id)[:8]} is confirmed"
+    assert message.subject == f"Pedido {str(order.id)[:8]} confirmado"
     assert message.attachments == ()
     for body in (message.text_body, message.html_body):
         assert str(order.id) in body
         assert "Estudio interior" in body
-        assert "2026-11-25 09:00 UTC" in body
-        assert str(quotation.estimated_delivery_date) in body
-        assert "not a carrier commitment" in body
+        assert rendering.format_moment(order.confirmed_at) in body
+        assert quotation.estimated_delivery_date is not None
+        assert rendering.format_date(quotation.estimated_delivery_date) in body
+        assert f"{rendering.money_es(quotation.total_price)} USD" in body
+        assert "no es un compromiso de la transportadora" in body
         assert f"http://localhost:3000/orders/{order.id}" in body
     (log,) = logs(session, order)
     assert (log.status, log.message_type, log.attempt, log.quotation_id) == (

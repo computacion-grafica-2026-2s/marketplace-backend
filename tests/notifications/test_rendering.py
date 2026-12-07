@@ -54,31 +54,54 @@ def make_input(**overrides: object) -> QuotationEmailInput:
 
 def test_content_of_the_quotation_email() -> None:
     rendered = rendering.render_quotation_email(make_input())
-    assert rendered.subject == "Your quotation 0f8fad5b for Interior study"
+    assert rendered.subject == "Tu cotización 0f8fad5b: Interior study"
     text = rendered.text_body
-    assert "Table width: 1200.50 mm" in text  # number exactly as stored, display name, unit
-    assert "Finish: Natural oak" in text and "Lamp: Yes" in text
-    assert "Destination: Calle 1 # 2-3, Bogota, CO" in text
-    assert "Materials: 123.46 USD" in text and "Tax: 0.00 USD" in text
-    assert "Total: 123.46 USD" in text
-    assert "Fabrication: 5 working days" in text and "Transportation: 3.5 working days" in text
-    assert "Estimated delivery date: 2026-12-08" in text
-    assert "approximation and not a carrier commitment" in text
-    assert "expires on 2026-12-02 09:30 UTC" in text
-    assert "Confirm order: http://localhost:3000/confirm/abc_DEF-123" in text
-    assert "attached" in text
+    assert "Hola:" in text  # no customer name given
+    assert "Table width: 1200,50 mm" in text  # stored digits, decimal comma, display name, unit
+    assert "Finish: Natural oak" in text and "Lamp: Sí" in text
+    assert "Dirección de entrega: Calle 1 # 2-3, Bogota, CO" in text
+    assert "Materiales: 123,46 USD" in text and "Impuestos: 0,00 USD" in text  # labels by line code
+    assert "Total: 123,46 USD" in text
+    assert "Fabricación: 5 días hábiles" in text and "Transporte: 3,5 días hábiles" in text
+    assert "Ensamble: 1 día hábil" in text
+    assert "Compra de materiales" not in text  # a 0-day stage is not listed
+    assert "Fecha estimada de entrega: 8 de diciembre de 2026" in text
+    assert "no es un compromiso de la transportadora" in text
+    # 09:30 UTC is 04:30 in Colombia (UTC-5).
+    assert "Válida hasta el 2 de diciembre de 2026, 04:30 (hora de Colombia)" in text
+    assert "Confirmar pedido: http://localhost:3000/confirm/abc_DEF-123" in text
+    assert "va adjunto" in text
     html = rendered.html_body
-    assert 'href="http://localhost:3000/confirm/abc_DEF-123"' in html and "Confirm order" in html
-    assert "2026-12-02 09:30 UTC" in html and "2026-12-08" in html
+    assert '<html lang="es">' in html and rendering.BRAND_NAME in html
+    assert 'href="http://localhost:3000/confirm/abc_DEF-123"' in html and "Confirmar pedido" in html
+    assert "2 de diciembre de 2026, 04:30 (hora de Colombia)" in html and "8 de diciembre de 2026" in html
+
+
+def test_the_customer_is_greeted_by_name_without_markup() -> None:
+    rendered = rendering.render_quotation_email(make_input(customer_name="Ana <b>María</b>\r\n"))
+    assert "Hola, Ana <b>María</b>:" in rendered.text_body
+    assert "Hola, Ana &lt;b&gt;María&lt;/b&gt;:" in rendered.html_body
+
+
+def test_english_disclaimers_of_older_snapshots_are_shown_in_spanish() -> None:
+    old = (
+        "Planning estimate in working days, not a carrier commitment. Transportation time is counted in "
+        "working days as an approximation."
+    )
+    rendered = rendering.render_quotation_email(make_input(disclaimer=old))
+    assert old not in rendered.text_body and rendering.DISCLAIMER in rendered.text_body
+    custom = rendering.render_quotation_email(make_input(disclaimer="Texto propio."))
+    assert "Texto propio." in custom.text_body
 
 
 def test_an_unavailable_estimate_has_no_date_and_says_so() -> None:
     rendered = rendering.render_quotation_email(
         make_input(estimate_status="UNAVAILABLE", estimated_delivery_date=None)
     )
-    assert "estimate unavailable" in rendered.text_body and "estimate unavailable" in rendered.html_body
-    assert "2026-12-08" not in rendered.text_body
-    assert "approximation and not a carrier commitment" in rendered.html_body
+    assert "estimación no disponible" in rendered.text_body
+    assert "estimación no disponible" in rendered.html_body
+    assert "8 de diciembre" not in rendered.text_body
+    assert "no es un compromiso de la transportadora" in rendered.html_body
 
 
 def test_raw_names_are_the_fallback_when_no_definition_exists() -> None:
@@ -128,7 +151,7 @@ def test_hostile_values_cannot_break_out_of_the_subject_header() -> None:
         make_input(product_name="Chair\r\nBcc: attacker@example.invalid\x00")
     ).subject
     assert "\n" not in subject and "\r" not in subject and "\x00" not in subject
-    assert subject == "Your quotation 0f8fad5b for Chair Bcc: attacker@example.invalid"
+    assert subject == "Tu cotización 0f8fad5b: Chair Bcc: attacker@example.invalid"
 
 
 def test_money_and_number_formatting() -> None:
@@ -137,6 +160,15 @@ def test_money_and_number_formatting() -> None:
     assert rendering.money(None) == "-" and rendering.money("not a number") == "-"
     assert rendering.canonical(Decimal("5.00")) == "5" and rendering.canonical(Decimal("0.00")) == "0"
     assert rendering.canonical(Decimal("10")) == "10" and rendering.canonical(Decimal("2.50")) == "2.5"
+    assert rendering.money_es("1234567.891") == "1.234.567,89" and rendering.money_es("0") == "0,00"
+    assert rendering.money_es("-1234.5") == "-1.234,50" and rendering.money_es(None) == "-"
+    assert rendering.days_text(Decimal("1.00")) == "1 día hábil"
+    assert rendering.days_text(Decimal("2.50")) == "2,5 días hábiles"
+    assert rendering.format_date(date(2026, 1, 5)) == "5 de enero de 2026"
+    # Midnight UTC is still the previous day in Colombia.
+    assert rendering.format_moment(datetime(2026, 3, 1, 2, 0, tzinfo=UTC)) == (
+        "28 de febrero de 2026, 21:00 (hora de Colombia)"
+    )
 
 
 def test_order_confirmation_content_and_escaping() -> None:
@@ -147,14 +179,21 @@ def test_order_confirmation_content_and_escaping() -> None:
         estimate_status="AVAILABLE",
         estimated_delivery_date=date(2026, 12, 8),
         order_url="http://localhost:3000/orders/b1b2c3d4-0000-4000-8000-000000000001",
+        customer_name="Ana",
+        total_price=Decimal("1234.5"),
+        currency="USD",
     )
     rendered = rendering.render_order_confirmation_email(data)
-    assert rendered.subject == "Your order b1b2c3d4 is confirmed"
-    assert "Order: b1b2c3d4-0000-4000-8000-000000000001" in rendered.text_body
-    assert "Confirmed on: 2026-11-25 09:00 UTC" in rendered.text_body
-    assert "Expected delivery: 2026-12-08" in rendered.text_body
-    assert "not a carrier commitment" in rendered.text_body
-    assert "View your order: http://localhost:3000/orders/b1b2c3d4" in rendered.text_body
+    assert rendered.subject == "Pedido b1b2c3d4 confirmado"
+    assert "Hola, Ana:" in rendered.text_body
+    assert "Tu pedido N.º b1b2c3d4 quedó confirmado" in rendered.text_body
+    assert "Referencia completa del pedido: b1b2c3d4-0000-4000-8000-000000000001" in rendered.text_body
+    assert "Total: 1.234,50 USD" in rendered.text_body
+    assert "Confirmado el: 25 de noviembre de 2026, 04:00 (hora de Colombia)" in rendered.text_body
+    assert "Entrega estimada: 8 de diciembre de 2026" in rendered.text_body
+    assert "no es un compromiso de la transportadora" in rendered.text_body
+    assert "Ver mi pedido: http://localhost:3000/orders/b1b2c3d4" in rendered.text_body
+    assert "¿Qué sigue?" in rendered.html_body and "Ver mi pedido" in rendered.html_body
     assert "<script" not in rendered.html_body and "&lt;script&gt;" in rendered.html_body
     unavailable = rendering.render_order_confirmation_email(
         OrderEmailInput(
@@ -166,4 +205,6 @@ def test_order_confirmation_content_and_escaping() -> None:
             order_url=data.order_url,
         )
     )
-    assert "estimate unavailable" in unavailable.text_body and "estimate unavailable" in unavailable.html_body
+    assert "estimación no disponible" in unavailable.text_body
+    assert "estimación no disponible" in unavailable.html_body
+    assert "Total:" not in unavailable.text_body  # no total given

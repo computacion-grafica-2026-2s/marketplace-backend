@@ -8,8 +8,9 @@ EVERY catalog value below is a PLACEHOLDER: no real product data exists yet. The
 illustrative and must be replaced by the business before any real use.
 
 Sample master data (development and test only, also PLACEHOLDER): materials with stock and lead times,
-prices, the table and chair production operations of docs/phase1/02-bom-operations-dag.md, a minimal
-operation chain for the other three products, a transport rate for CO and pricing parameters. Stock,
+prices, the table and chair production operations of docs/phase1/02-bom-operations-dag.md, a procedure
+(operations, dependencies and material formulas) for each of the other 11 sellable products, a transport rate
+for CO and pricing parameters. Stock,
 prices, rates and parameters are created when missing and never overwritten (they belong to the admin
 once they exist). Operations and their links follow the seed values like the catalog does.
 
@@ -658,12 +659,26 @@ class OperationSpec:
     materials: tuple[tuple[str, str], ...] = ()  # (material code, quantity formula)
     component_inputs: tuple[str, ...] = ()  # names of components of the owning product
     sequence_hint: int = 0
+    condition_expr: str | None = None  # the operation exists only when this is true
 
 
 MATERIALS: list[MaterialSpec] = [
     MaterialSpec("WOOD_TABLE", "Table wood (PLACEHOLDER)", "kg", _d("100"), _d("3"), _d("2.50")),
     MaterialSpec("WOOD_CHAIR", "Chair wood (PLACEHOLDER)", "kg", _d("0"), _d("2"), _d("3.00")),
     MaterialSpec("FASTENERS", "Fasteners (PLACEHOLDER)", "unit", _d("500"), _d("1"), _d("0.10")),
+    MaterialSpec("WOOD_BOARD", "Tablero de madera (PLACEHOLDER)", "m2", _d("20"), _d("4"), _d("18.00")),
+    MaterialSpec("VARNISH", "Barniz (PLACEHOLDER)", "l", _d("10"), _d("2"), _d("6.00")),
+    MaterialSpec("TREATED_TIMBER", "Madera tratada (PLACEHOLDER)", "m", _d("120"), _d("5"), _d("4.50")),
+    MaterialSpec("ROOF_PANEL", "Panel de techo (PLACEHOLDER)", "m2", _d("15"), _d("6"), _d("12.00")),
+    MaterialSpec("ANCHOR", "Anclaje al suelo (PLACEHOLDER)", "unit", _d("40"), _d("2"), _d("1.50")),
+    MaterialSpec("FINE_WOOD", "Madera fina para caja (PLACEHOLDER)", "kg", _d("5"), _d("3"), _d("9.00")),
+    MaterialSpec(
+        "MUSIC_MECHANISM", "Mecanismo musical (PLACEHOLDER)", "unit", _d("10"), _d("7"), _d("15.00")
+    ),
+    MaterialSpec("FRAME_PLATE", "Placa para chasis (PLACEHOLDER)", "m2", _d("2"), _d("5"), _d("60.00")),
+    MaterialSpec(
+        "DRONE_HARDWARE", "Tornillería de chasis (PLACEHOLDER)", "unit", _d("400"), _d("2"), _d("0.20")
+    ),
 ]
 
 OPERATIONS: list[OperationSpec] = [
@@ -699,37 +714,230 @@ DEPENDENCIES: list[tuple[str, str, str]] = [
     ("INTERIOR_STUDY", "F1 Final assembly", "F2 Packaging"),
     ("INTERIOR_STUDY", "F2 Packaging", "F3 Transportation"),
 ]
-# The other sellable products get a minimal valid chain (assembly, packaging, transportation), no materials.
-# INTERIOR_STUDY already has its own chain above (it uses components), so it is not in this list.
-for _code in (
-    "INTERIOR_COMPACT",
-    "INTERIOR_WIDE",
-    "EXTERIOR_STUDY",
-    "EXTERIOR_PERGOLA",
-    "EXTERIOR_GAZEBO",
-    "MUSIC_BOX_SMALL",
-    "MUSIC_BOX",
-    "MUSIC_BOX_LARGE",
-    "DRONE_CHASSIS",
-    "DRONE_CHASSIS_LIGHT",
-    "DRONE_CHASSIS_HEAVY",
-):
-    OPERATIONS += [
-        OperationSpec(_code, "Assembly (PLACEHOLDER)", "ASSEMBLY", _d("1"), sequence_hint=10),
-        OperationSpec(_code, "Packaging (PLACEHOLDER)", "PACKAGING", _d("1"), sequence_hint=20),
+# Names of the generic chain that earlier seed versions created for the 11 products below.
+LEGACY_OPERATION_NAMES = ("Assembly (PLACEHOLDER)", "Packaging (PLACEHOLDER)", "Transportation (PLACEHOLDER)")
+
+
+def _procedure(
+    code: str,
+    steps: list[OperationSpec],
+    edges: list[tuple[str, str]],
+) -> None:
+    """Adds the operations of one product and its dependencies (predecessor name, successor name)."""
+    assert all(step.product_code == code for step in steps)
+    OPERATIONS.extend(steps)
+    DEPENDENCIES.extend((code, before, after) for before, after in edges)
+
+
+def _shipping(code: str, *, packaging_days: str = "1") -> list[OperationSpec]:
+    return [
+        OperationSpec(code, "Empaque", "PACKAGING", _d(packaging_days), sequence_hint=90),
         OperationSpec(
-            _code,
-            "Transportation (PLACEHOLDER)",
-            "TRANSPORTATION",
-            None,
-            duration_source="TRANSPORT_RATE",
-            sequence_hint=30,
+            code, "Transporte", "TRANSPORTATION", None, duration_source="TRANSPORT_RATE", sequence_hint=100
         ),
     ]
-    DEPENDENCIES += [
-        (_code, "Assembly (PLACEHOLDER)", "Packaging (PLACEHOLDER)"),
-        (_code, "Packaging (PLACEHOLDER)", "Transportation (PLACEHOLDER)"),
-    ]
+
+
+# Procedures of the other 11 sellable products, by category (PLACEHOLDER durations and formulas, to be
+# replaced by the business). Each one is a DAG that ends in exactly one TRANSPORTATION after PACKAGING
+# (rule V5). Material formulas read the product parameters, so a larger configuration needs more material
+# and, when stock runs short, adds a procurement step: that is how the configuration changes the time.
+# Parallel branches (for example the roof of the garden products) run at the same time, and conditional
+# steps (engraving, arm reinforcement, balance check) only exist when their condition is true.
+
+# ---- Mueble interior: cut boards, varnish, assemble.
+for _code, _cut_days, _board_factor in (
+    ("INTERIOR_COMPACT", "1", "0.0012"),
+    ("INTERIOR_WIDE", "2", "0.0015"),
+):
+    _procedure(
+        _code,
+        [
+            OperationSpec(
+                _code,
+                "Corte de tableros",
+                "FABRICATION",
+                _d(_cut_days),
+                materials=(("WOOD_BOARD", f"p.table_width * {_board_factor}"),),
+                sequence_hint=10,
+            ),
+            OperationSpec(
+                _code,
+                "Lijado y barnizado",
+                "FABRICATION",
+                _d("1"),
+                materials=(("VARNISH", "p.table_width * 0.0005"),),
+                sequence_hint=20,
+            ),
+            OperationSpec(
+                _code, "Ensamble", "ASSEMBLY", _d("1"), materials=(("FASTENERS", "12"),), sequence_hint=30
+            ),
+            *_shipping(_code),
+        ],
+        [
+            ("Corte de tableros", "Lijado y barnizado"),
+            ("Lijado y barnizado", "Ensamble"),
+            ("Ensamble", "Empaque"),
+            ("Empaque", "Transporte"),
+        ],
+    )
+
+# ---- Mueble exterior: the structure and the roof are made in parallel, then assembled and anchored.
+for _code, _timber_factor, _cut_days, _assembly_days, _anchors in (
+    ("EXTERIOR_STUDY", "0.008", "2", "2", "8"),
+    ("EXTERIOR_PERGOLA", "0.006", "2", "2", "6"),
+    ("EXTERIOR_GAZEBO", "0.010", "3", "3", "8"),
+):
+    _procedure(
+        _code,
+        [
+            OperationSpec(
+                _code,
+                "Corte de vigas y postes",
+                "FABRICATION",
+                _d(_cut_days),
+                materials=(("TREATED_TIMBER", f"p.wall_length * {_timber_factor}"),),
+                sequence_hint=10,
+            ),
+            OperationSpec(
+                _code,
+                "Tratamiento para intemperie",
+                "FABRICATION",
+                _d("2"),
+                materials=(("VARNISH", "p.wall_length * 0.001"),),
+                sequence_hint=20,
+            ),
+            OperationSpec(
+                _code,
+                "Fabricación del techo",
+                "FABRICATION",
+                _d("2"),
+                materials=(("ROOF_PANEL", "p.wall_length * 0.0025"),),
+                sequence_hint=30,
+            ),
+            OperationSpec(
+                _code,
+                "Ensamble y anclaje",
+                "ASSEMBLY",
+                _d(_assembly_days),
+                materials=(("ANCHOR", _anchors), ("FASTENERS", "60")),
+                sequence_hint=40,
+            ),
+            *_shipping(_code, packaging_days="1"),
+        ],
+        [
+            ("Corte de vigas y postes", "Tratamiento para intemperie"),
+            ("Tratamiento para intemperie", "Ensamble y anclaje"),
+            ("Fabricación del techo", "Ensamble y anclaje"),
+            ("Ensamble y anclaje", "Empaque"),
+            ("Empaque", "Transporte"),
+        ],
+    )
+
+# ---- Caja musical: the box and the mechanism are prepared in parallel; engraving only when chosen.
+for _code in ("MUSIC_BOX_SMALL", "MUSIC_BOX", "MUSIC_BOX_LARGE"):
+    _procedure(
+        _code,
+        [
+            OperationSpec(
+                _code,
+                "Corte y fresado de la caja",
+                "FABRICATION",
+                _d("1"),
+                materials=(("FINE_WOOD", "p.box_width * 0.01"),),
+                sequence_hint=10,
+            ),
+            OperationSpec(
+                _code,
+                "Grabado láser",
+                "FABRICATION",
+                _d("1"),
+                condition_expr="p.engraving",
+                sequence_hint=20,
+            ),
+            OperationSpec(
+                _code,
+                "Lacado",
+                "FABRICATION",
+                _d("1"),
+                materials=(("VARNISH", "0.05"),),
+                sequence_hint=30,
+            ),
+            OperationSpec(
+                _code,
+                "Afinación del mecanismo",
+                "FABRICATION",
+                _d("1"),
+                materials=(("MUSIC_MECHANISM", "1"),),
+                sequence_hint=40,
+            ),
+            OperationSpec(
+                _code,
+                "Montaje del mecanismo",
+                "ASSEMBLY",
+                _d("1"),
+                materials=(("FASTENERS", "4"),),
+                sequence_hint=50,
+            ),
+            *_shipping(_code),
+        ],
+        [
+            ("Corte y fresado de la caja", "Grabado láser"),
+            ("Grabado láser", "Lacado"),
+            ("Lacado", "Montaje del mecanismo"),
+            ("Afinación del mecanismo", "Montaje del mecanismo"),
+            ("Montaje del mecanismo", "Empaque"),
+            ("Empaque", "Transporte"),
+        ],
+    )
+
+# ---- Chasis dron: CNC cut, reinforcement of long arms, assembly, balance check for 6 or more arms.
+for _code, _cut_days in (("DRONE_CHASSIS", "1"), ("DRONE_CHASSIS_LIGHT", "1"), ("DRONE_CHASSIS_HEAVY", "2")):
+    _procedure(
+        _code,
+        [
+            OperationSpec(
+                _code,
+                "Corte CNC de placas",
+                "FABRICATION",
+                _d(_cut_days),
+                materials=(("FRAME_PLATE", "0.04 + p.arm_count * p.arm_length * 0.00006"),),
+                sequence_hint=10,
+            ),
+            OperationSpec(
+                _code,
+                "Refuerzo de brazos largos",
+                "FABRICATION",
+                _d("1"),
+                condition_expr="p.arm_length > 300",
+                sequence_hint=20,
+            ),
+            OperationSpec(
+                _code,
+                "Ensamble del chasis",
+                "ASSEMBLY",
+                _d("1"),
+                materials=(("DRONE_HARDWARE", "p.arm_count * 4 + 8"),),
+                sequence_hint=30,
+            ),
+            OperationSpec(
+                _code,
+                "Prueba de balance multirrotor",
+                "ASSEMBLY",
+                _d("1"),
+                condition_expr="p.arm_count >= 6",
+                sequence_hint=40,
+            ),
+            *_shipping(_code),
+        ],
+        [
+            ("Corte CNC de placas", "Refuerzo de brazos largos"),
+            ("Refuerzo de brazos largos", "Ensamble del chasis"),
+            ("Ensamble del chasis", "Prueba de balance multirrotor"),
+            ("Prueba de balance multirrotor", "Empaque"),
+            ("Empaque", "Transporte"),
+        ],
+    )
 
 # PLACEHOLDER pricing parameters. 0 means "not configured": quotations then carry pricing_configured=false.
 PRICING_PARAMETERS: list[tuple[str, Decimal, str, str]] = [
@@ -857,9 +1065,28 @@ def _seed_rates_and_parameters(session: Session, author: User) -> None:
         )
 
 
+def _remove_legacy_operations(session: Session, products: dict[str, Product]) -> None:
+    """Deletes the generic chain earlier seeds gave the 11 products (their procedures replace it).
+
+    Left in place, those operations would add a second terminal to every product (rule V5). Deleting an
+    operation cascades to its dependencies and material links. Quotations keep their own snapshot, so
+    nothing else references these rows.
+    """
+    codes = {spec.product_code for spec in OPERATIONS} - {"TABLE", "CHAIR", "INTERIOR_STUDY"}
+    ids = [products[code].id for code in codes if code in products]
+    for row in session.scalars(
+        select(ProductionOperation).where(
+            ProductionOperation.product_id.in_(ids), ProductionOperation.name.in_(LEGACY_OPERATION_NAMES)
+        )
+    ):
+        session.delete(row)
+    session.flush()
+
+
 def _seed_operations(session: Session) -> None:
     products = {p.code: p for p in session.scalars(select(Product))}
     materials = {m.code: m for m in session.scalars(select(Material))}
+    _remove_legacy_operations(session, products)
     operations: dict[tuple[str, str], ProductionOperation] = {}
     for spec in OPERATIONS:
         product = products[spec.product_code]
@@ -874,7 +1101,7 @@ def _seed_operations(session: Session) -> None:
         row.operation_type = spec.operation_type
         row.duration_source = spec.duration_source
         row.duration_days = spec.duration_days
-        row.condition_expr = None
+        row.condition_expr = spec.condition_expr
         row.sequence_hint = spec.sequence_hint
         row.is_active = True
         session.flush()

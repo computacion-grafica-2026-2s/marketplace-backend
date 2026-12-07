@@ -142,6 +142,48 @@ def test_invalid_values_are_rejected(
         Settings(_env_file=None)
 
 
+def test_smtp_is_the_default_email_provider(settings: Settings) -> None:
+    assert settings.EMAIL_PROVIDER == "smtp"
+    assert settings.EMAIL_API_KEY is None
+
+
+def test_brevo_needs_an_api_key_and_no_smtp_host(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]
+) -> None:
+    monkeypatch.setenv("EMAIL_PROVIDER", "brevo")
+    monkeypatch.delenv("EMAIL_HOST")
+    monkeypatch.delenv("EMAIL_PORT")
+    with pytest.raises(ValidationError) as info:
+        Settings(_env_file=None)
+    assert "EMAIL_API_KEY" in format_validation_error(info.value)
+
+    monkeypatch.setenv("EMAIL_API_KEY", "xkeysib-test-key-never-logged")
+    loaded = Settings(_env_file=None)
+    assert loaded.EMAIL_PROVIDER == "brevo"
+    assert loaded.EMAIL_HOST is None
+    assert str(loaded.EMAIL_API_BASE_URL).startswith("https://api.brevo.com/v3")
+
+
+def test_brevo_api_key_never_appears_in_error_messages(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]
+) -> None:
+    monkeypatch.setenv("EMAIL_PROVIDER", "brevo")
+    monkeypatch.setenv("EMAIL_API_KEY", "xkeysib-secret-value-123")
+    monkeypatch.setenv("DATABASE_URL", "mysql://x")
+    with pytest.raises(ValidationError) as info:
+        Settings(_env_file=None)
+    assert "xkeysib-secret-value-123" not in format_validation_error(info.value)
+
+
+def test_unknown_email_provider_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]
+) -> None:
+    monkeypatch.setenv("EMAIL_PROVIDER", "carrier-pigeon")
+    with pytest.raises(ValidationError) as info:
+        Settings(_env_file=None)
+    assert "EMAIL_PROVIDER" in format_validation_error(info.value)
+
+
 def test_error_message_does_not_contain_secret_values(
     monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]
 ) -> None:

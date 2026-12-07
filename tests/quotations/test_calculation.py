@@ -252,19 +252,39 @@ def test_weekend_calculation_starts_on_monday(
     )  # Monday 30 Nov is day 1, Friday 11 Dec is day 10
 
 
-def test_other_sellable_products_have_a_valid_minimal_chain(
-    session: Session, factory: SessionFactory, settings: Settings, clock: FakeClock
+@pytest.mark.parametrize(
+    ("code", "days", "total", "materials"),
+    [
+        # max(cut 2 + treatment 2, roof 2) + assembly 2 + packaging 1 + transport 3
+        # materials 234 + fabrication 6 days x 20 + assembly 2 x 20 + packaging 10 + transport 15
+        (
+            "EXTERIOR_STUDY",
+            D("10"),
+            D("419.00"),
+            {"TREATED_TIMBER", "VARNISH", "ROOF_PANEL", "ANCHOR", "FASTENERS"},
+        ),
+        # max(cut 1 + lacquer 1, mechanism 1) + mounting 1 + packaging 1 + transport 3 (no engraving)
+        ("MUSIC_BOX", D("7"), D("131.50"), {"FINE_WOOD", "VARNISH", "MUSIC_MECHANISM", "FASTENERS"}),
+        # cut 1 + assembly 1 + packaging 1 + transport 3 (arms of 250 mm, 4 arms: no conditional step)
+        ("DRONE_CHASSIS", D("6"), D("75.80"), {"FRAME_PLATE", "DRONE_HARDWARE"}),
+    ],
+)
+def test_other_sellable_products_are_planned_with_their_own_procedure(
+    session: Session,
+    factory: SessionFactory,
+    settings: Settings,
+    clock: FakeClock,
+    code: str,
+    days: Decimal,
+    total: Decimal,
+    materials: set[str],
 ) -> None:
-    for code in ("EXTERIOR_STUDY", "MUSIC_BOX", "DRONE_CHASSIS"):
-        session.execute(delete(Job))
-        session.execute(delete(Quotation))
-        session.commit()
-        new_quotation(session, settings, clock, code=code, configuration=_default_config(session, code))
-        done = calculate(factory, settings, clock)
-        assert done.status == "GENERATING_CAD", code
-        assert done.estimated_total_duration == D("5")  # assembly 1 + packaging 1 + transport 3
-        assert done.total_price == D("45.00")  # assembly 20 + packaging 10 + transport 15, no materials
-        assert material_rows(factory, done.id) == {}
+    new_quotation(session, settings, clock, code=code, configuration=_default_config(session, code))
+    done = calculate(factory, settings, clock)
+    assert done.status == "GENERATING_CAD", code
+    assert done.estimated_total_duration == days
+    assert set(material_rows(factory, done.id)) == materials
+    assert done.total_price == total
 
 
 def _default_config(session: Session, code: str) -> dict[str, Any]:

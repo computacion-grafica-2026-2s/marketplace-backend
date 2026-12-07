@@ -600,7 +600,7 @@ def test_missing_or_extra_terminal_is_refused_for_an_active_sellable_product(
     assert_refused(response, session, before, "BAD_TERMINAL")
 
     # nothing is left of the attempts
-    assert len(structure(client, admin_headers, study_id)["operations"]) == 3
+    assert len(structure(client, admin_headers, study_id)["operations"]) == 6
 
 
 def test_inactive_draft_may_be_incomplete_but_activation_is_validated(

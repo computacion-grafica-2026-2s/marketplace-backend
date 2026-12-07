@@ -1,53 +1,87 @@
-<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Your quotation {{ c.short_id }}</title></head>
-<body style="font-family: Arial, Helvetica, sans-serif; color: #222; max-width: 640px; margin: 0 auto; padding: 16px;">
-<h1 style="font-size: 20px;">Your quotation {{ c.short_id }} for {{ c.product_name }}</h1>
+{% extends "_layout.html.j2" %}
+{% set th = "padding: 8px 0; border-bottom: 1px solid #e5e7eb; color: #6b7280; font-size: 14px;" %}
+{% set td = "padding: 8px 0; border-bottom: 1px solid #e5e7eb; font-size: 14px; text-align: right; color: #111827;" %}
+{% set h2 = "margin: 28px 0 8px 0; font-size: 16px; color: #111827;" %}
+{% block title %}Tu cotización {{ c.short_id }}{% endblock %}
+{% block preheader %}Total {{ c.total }} {{ c.currency }}. Confírmala antes del {{ c.expires_text }}.{% endblock %}
+{% block content %}
+<p style="margin: 0 0 12px 0;">{{ c.greeting }}</p>
+<p style="margin: 0 0 20px 0;">Preparamos la cotización de tu <strong>{{ c.product_name }}</strong>. Revisa los detalles y, si todo está bien, confirma tu pedido.</p>
 
-<h2 style="font-size: 16px;">Product and configuration</h2>
-<table cellpadding="4" cellspacing="0" style="border-collapse: collapse;">
-  <tr><td><strong>Product</strong></td><td>{{ c.product_name }}</td></tr>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px;">
+  <tr>
+    <td style="padding: 18px 20px;">
+      <div style="font-size: 13px; color: #6b7280;">Cotización N.º {{ c.short_id }}</div>
+      <div style="font-size: 26px; font-weight: bold; color: #111827; padding: 4px 0;">{{ c.total }} {{ c.currency }}</div>
+      <div style="font-size: 14px; color: #374151;">
+{% if c.estimate_available %}
+        Entrega estimada: <strong>{{ c.delivery_date }}</strong>
+{% else %}
+        Entrega estimada: estimación no disponible
+{% endif %}
+      </div>
+      <div style="font-size: 13px; color: #6b7280; padding-top: 4px;">Válida hasta el {{ c.expires_text }}</div>
+    </td>
+  </tr>
+</table>
+
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 24px 0 8px 0;">
+  <tr>
+    <td align="center" bgcolor="#111827" style="border-radius: 6px;">
+      <a href="{{ c.confirm_url }}" style="display: inline-block; padding: 13px 28px; font-family: Arial, Helvetica, sans-serif; font-size: 15px; font-weight: bold; color: #ffffff; text-decoration: none; border-radius: 6px;">Confirmar pedido</a>
+    </td>
+  </tr>
+</table>
+<p style="margin: 0; font-size: 13px; color: #6b7280;">El botón abre una página donde revisas la cotización y pulsas Confirmar. No se crea ningún pedido hasta que lo hagas.</p>
+
+<h2 style="{{ h2 }}">Tu configuración</h2>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+  <tr><td style="{{ th }}">Producto</td><td style="{{ td }}">{{ c.product_name }}</td></tr>
 {% for item in c.configuration %}
-  <tr><td>{{ item.label }}</td><td>{{ item.value }}</td></tr>
+  <tr><td style="{{ th }}">{{ item.label }}</td><td style="{{ td }}">{{ item.value }}</td></tr>
 {% endfor %}
 {% if c.destination %}
-  <tr><td><strong>Destination</strong></td><td>{{ c.destination }}</td></tr>
+  <tr><td style="{{ th }}">Dirección de entrega</td><td style="{{ td }}">{{ c.destination }}</td></tr>
 {% endif %}
 </table>
 
-<h2 style="font-size: 16px;">Price</h2>
-<table cellpadding="4" cellspacing="0" style="border-collapse: collapse;">
+<h2 style="{{ h2 }}">Desglose del precio</h2>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
 {% for line in c.price_lines %}
-  <tr><td>{{ line.label }}</td><td align="right">{{ line.value }} {{ c.currency }}</td></tr>
+  <tr><td style="{{ th }}">{{ line.label }}</td><td style="{{ td }}">{{ line.value }} {{ c.currency }}</td></tr>
 {% endfor %}
-  <tr><td><strong>Total</strong></td><td align="right"><strong>{{ c.total }} {{ c.currency }}</strong></td></tr>
+  <tr>
+    <td style="padding: 10px 0; font-size: 15px; font-weight: bold; color: #111827;">Total</td>
+    <td style="padding: 10px 0; font-size: 15px; font-weight: bold; color: #111827; text-align: right;">{{ c.total }} {{ c.currency }}</td>
+  </tr>
 </table>
 
-<h2 style="font-size: 16px;">Production and delivery estimate</h2>
-<table cellpadding="4" cellspacing="0" style="border-collapse: collapse;">
+<h2 style="{{ h2 }}">Tiempos de producción y entrega</h2>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
 {% for stage in c.stages %}
-  <tr><td>{{ stage.label }}</td><td align="right">{{ stage.value }} working days</td></tr>
+  <tr><td style="{{ th }}">{{ stage.label }}</td><td style="{{ td }}">{{ stage.value }}</td></tr>
 {% endfor %}
-</table>
+  <tr>
+    <td style="padding: 10px 0; font-size: 14px; font-weight: bold; color: #111827;">Fecha estimada de entrega</td>
 {% if c.estimate_available %}
-<p><strong>Estimated delivery date:</strong> {{ c.delivery_date }}</p>
+    <td style="padding: 10px 0; font-size: 14px; font-weight: bold; color: #111827; text-align: right;">{{ c.delivery_date }}</td>
 {% else %}
-<p><strong>Estimated delivery date:</strong> estimate unavailable</p>
+    <td style="padding: 10px 0; font-size: 14px; color: #111827; text-align: right;">estimación no disponible</td>
 {% endif %}
-<p style="font-size: 13px; color: #555;">{{ c.disclaimer }}</p>
+  </tr>
+</table>
+<p style="margin: 8px 0 0 0; font-size: 12px; color: #6b7280;">{{ c.disclaimer }}</p>
 
-<h2 style="font-size: 16px;">Validity</h2>
-<p>This quotation expires on {{ c.expires_text }}.</p>
-
-<p style="margin: 24px 0;">
-  <a href="{{ c.confirm_url }}" style="background: #1a56db; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 4px; display: inline-block;">Confirm order</a>
-</p>
-<p style="font-size: 13px; color: #555;">The button opens a page where you review the quotation and press Confirm. Nothing is ordered until you do.</p>
-
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top: 24px; border-left: 3px solid #9ca3af;">
+  <tr>
+    <td style="padding: 4px 0 4px 12px; font-size: 14px; color: #374151;">
 {% if c.delivery_mode == "ATTACHMENT" %}
-<p>The quotation PDF is attached to this email.</p>
+      El PDF de la cotización va adjunto a este correo.
 {% else %}
-<p>The quotation PDF is too large to attach. <a href="{{ c.download_url }}">Download the PDF</a> (the link works until {{ c.download_expires_text }}).</p>
+      El PDF de la cotización es demasiado grande para adjuntarlo. <a href="{{ c.download_url }}" style="color: #111827; font-weight: bold;">Descargar el PDF</a> (el enlace funciona hasta el {{ c.download_expires_text }}).
 {% endif %}
-</body>
-</html>
+    </td>
+  </tr>
+</table>
+{% endblock %}
+{% block footer %}Recibes este correo porque solicitaste una cotización en {{ c.brand }}. Si no fuiste tú, ignóralo: no se creará ningún pedido.{% endblock %}

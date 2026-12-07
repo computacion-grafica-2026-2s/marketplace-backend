@@ -10,7 +10,15 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import AnyHttpUrl, Field, SecretStr, ValidationError, ValidationInfo, field_validator
+from pydantic import (
+    AnyHttpUrl,
+    Field,
+    SecretStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 PLACEHOLDER_SECRET = "replace_me"
@@ -45,13 +53,18 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: SecretStr = Field(min_length=1)
 
-    # Email (SMTP behind the EmailSender interface)
-    EMAIL_HOST: str = Field(min_length=1)
-    EMAIL_PORT: int = Field(gt=0, le=65535)
+    # Email (behind the EmailSender interface). "smtp" needs EMAIL_HOST and EMAIL_PORT; "brevo" sends
+    # over the Brevo HTTPS API and needs EMAIL_API_KEY.
+    EMAIL_PROVIDER: Literal["smtp", "brevo"] = "smtp"
+    EMAIL_HOST: str | None = None
+    EMAIL_PORT: int | None = Field(default=None, gt=0, le=65535)
     EMAIL_USERNAME: str | None = None
     EMAIL_PASSWORD: SecretStr | None = None
+    # "Display name <address>" or a bare address. With Brevo the address must be a verified sender.
     EMAIL_FROM: str = Field(min_length=3)
     EMAIL_USE_STARTTLS: bool = False
+    EMAIL_API_KEY: SecretStr | None = None
+    EMAIL_API_BASE_URL: AnyHttpUrl = AnyHttpUrl("https://api.brevo.com/v3")
     EMAIL_MAX_ATTACHMENT_BYTES: int = Field(default=10_485_760, gt=0)
     # Connect and read timeout of one SMTP conversation, in seconds.
     EMAIL_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0, le=600)
@@ -95,12 +108,14 @@ class Settings(BaseSettings):
     def _csv(cls, value: object) -> object:
         return _split_csv(value)
 
-    @field_validator("EMAIL_USERNAME", "SEED_ADMIN_EMAIL", "API_PUBLIC_URL", mode="before")
+    @field_validator(
+        "EMAIL_HOST", "EMAIL_PORT", "EMAIL_USERNAME", "SEED_ADMIN_EMAIL", "API_PUBLIC_URL", mode="before"
+    )
     @classmethod
     def _empty_to_none(cls, value: object) -> object:
         return None if value == "" else value
 
-    @field_validator("EMAIL_PASSWORD", "SEED_ADMIN_PASSWORD", mode="before")
+    @field_validator("EMAIL_PASSWORD", "EMAIL_API_KEY", "SEED_ADMIN_PASSWORD", mode="before")
     @classmethod
     def _empty_secret_to_none(cls, value: object) -> object:
         return None if value == "" else value
@@ -135,6 +150,21 @@ class Settings(BaseSettings):
         if unknown:
             raise ValueError(f"unknown weekday code(s) {unknown}; expected a subset of {WEEKDAY_CODES}")
         return value
+
+    @model_validator(mode="after")
+    def _email_provider_settings(self) -> "Settings":
+        """Each provider needs its own values; the message names them, never their values."""
+        if self.EMAIL_PROVIDER == "smtp":
+            missing = [
+                name
+                for name, value in (("EMAIL_HOST", self.EMAIL_HOST), ("EMAIL_PORT", self.EMAIL_PORT))
+                if value is None
+            ]
+            if missing:
+                raise ValueError(f"{' and '.join(missing)} must be set when EMAIL_PROVIDER is smtp")
+        elif self.EMAIL_API_KEY is None or not self.EMAIL_API_KEY.get_secret_value().strip():
+            raise ValueError(f"EMAIL_API_KEY must be set when EMAIL_PROVIDER is {self.EMAIL_PROVIDER}")
+        return self
 
     @property
     def database_url(self) -> str:

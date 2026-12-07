@@ -175,7 +175,13 @@ uv run python -m scripts.seed
 Needs the normal settings (at least `DATABASE_URL`) and an up-to-date schema. Idempotent: rows are upserted
 by `code` (products), `(product, name)` (parameters, components) or email (admin), and a second run creates
 nothing. A product row that exists is reset to the seed values; rows not listed in the seed are left alone.
-- Reference data (every environment): products `INTERIOR_STUDY`, `EXTERIOR_STUDY`, `MUSIC_BOX`, `DRONE_CHASSIS` (SELLABLE, template ids `interior-study`, `exterior-study`, `music-box`, `drone-chassis`, version `PLACEHOLDER-1`) and `TABLE`, `CHAIR` (COMPONENT), 2 or 3 parameters per sellable product (11 in total) and the `INTERIOR_STUDY` components `table` and `chair` (`quantity_formula` `1`).
+- Reference data (every environment): 12 SELLABLE products, 3 per category (template ids `interior-study`, `exterior-study`, `music-box`, `drone-chassis`, version `PLACEHOLDER-1`):
+  - `MUEBLE_INTERIOR`: `INTERIOR_STUDY`, `INTERIOR_COMPACT`, `INTERIOR_WIDE`
+  - `MUEBLE_EXTERIOR`: `EXTERIOR_STUDY`, `EXTERIOR_PERGOLA`, `EXTERIOR_GAZEBO`
+  - `CAJA_MUSICAL`: `MUSIC_BOX_SMALL`, `MUSIC_BOX`, `MUSIC_BOX_LARGE`
+  - `CHASIS_DRON`: `DRONE_CHASSIS`, `DRONE_CHASSIS_LIGHT`, `DRONE_CHASSIS_HEAVY`
+
+  Plus `TABLE`, `CHAIR` (COMPONENT), 2 or 3 parameters per sellable product (31 in total) and the `INTERIOR_STUDY` components `table` and `chair` (`quantity_formula` `1`). The data model is described in [docs/modelo-de-datos.md](docs/modelo-de-datos.md).
 - Sample data (only when `APP_ENV` is `development` or `test`): an `ADMIN` user from `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` when both are set (password at least 12 characters, not `replace_me`). An existing account with that email is never modified. No customer is created.
 - **Every catalog value is PLACEHOLDER** (marked in descriptions, display names and option labels). Replace it with real data before real use. Materials, prices, operations and transport rates are PLACEHOLDER sample data too, see "Seed data: master data" below.
 
@@ -488,7 +494,7 @@ Quotation `failure_reason` codes: `CAD_PAYLOAD_INVALID`, `CAD_GENERATION_FAILED`
 
 Dependencies added to the runtime set: `python-multipart` (form and file parsing) and `jsonschema` (contract validation, moved from the dev group).
 
-## Email (task B7)
+## Email (task B7, providers and Spanish templates added later)
 
 Specification: `docs/phase3/03-cad-and-email-contracts.md` (section 4), `docs/adr/0002-email-sender-interface.md`, `docs/phase2/03-confirmation-and-reservation.md`.
 
@@ -539,11 +545,36 @@ Only `status`, `sent_at`, `failure_reason` and `completed_at` of the quotation a
 
 `GET /api/v1/downloads/quotations/{quotation_id}/pdf?expires=<unix seconds>&signature=<hex>` has no authentication header; the signature is the credential. `signature` is `HMAC-SHA256(APP_SECRET_KEY, "quotation-pdf:v1:{quotation_id}:{expires}")`, compared in constant time. It serves the PDF (`application/pdf`, `Cache-Control: no-store`, `attachment`) while the link is valid, the quotation is `SENT` and the file still exists. Everything else (bad or missing signature, expired link, unknown quotation, wrong status, missing file) is the same 404 `NOT_FOUND`. The file is found through the `temp_pdf_ref` of the quotation's email job, never through a path from the request. In download mode the cleanup job is scheduled for when the link expires (`DOWNLOAD_LINK_TTL_MINUTES`), so the link works for its whole lifetime. The link host is `API_PUBLIC_URL` (falls back to `APP_BASE_URL`).
 
+### Providers
+
+`EMAIL_PROVIDER` chooses the `EmailSender` built by the email worker (`build_sender`):
+
+| Value | Sender | Needs |
+|---|---|---|
+| `smtp` (default) | `SmtpEmailSender` (`smtplib`, Mailpit locally) | `EMAIL_HOST`, `EMAIL_PORT`, optional `EMAIL_USERNAME`/`EMAIL_PASSWORD`/`EMAIL_USE_STARTTLS` |
+| `brevo` | `BrevoEmailSender`: `POST {EMAIL_API_BASE_URL}/smtp/email` over HTTPS with the `api-key` header | `EMAIL_API_KEY`; `EMAIL_FROM` must be a verified sender of the Brevo account |
+
+Use `brevo` where outbound SMTP ports are blocked (many PaaS hosts). Brevo answers 429 and 5xx are retried with the job
+backoff; other 4xx (bad key, unverified sender, invalid parameter) fail permanently. The API key, the response body and the
+recipient never reach logs or `email_logs.error_details`. `provider_message_id` is Brevo's `messageId`.
+
+### Content
+
+Both emails are multipart (text and HTML) and in Spanish. The HTML templates extend `templates/_layout.html.j2`, a
+table-based layout with inline styles (header with the brand, hidden preheader, footer). Amounts use es-CO separators
+(`1.234,50 USD`), dates are written out (`8 de diciembre de 2026`) and moments are shown in Colombia time (UTC-5). The
+customer is greeted by name. Price lines are labelled in Spanish by their code; English disclaimers stored in older
+quotation snapshots are shown in Spanish.
+
 ### Settings
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_FROM` | see `.env.example` | SMTP server and sender address |
+| `EMAIL_PROVIDER` | `smtp` | `smtp` or `brevo` (see "Providers") |
+| `EMAIL_HOST`, `EMAIL_PORT` | see `.env.example` | SMTP server, required when `EMAIL_PROVIDER=smtp` |
+| `EMAIL_FROM` | see `.env.example` | Sender, `Display name <address>` or a bare address |
+| `EMAIL_API_KEY` | empty | Brevo API key, required when `EMAIL_PROVIDER=brevo` |
+| `EMAIL_API_BASE_URL` | `https://api.brevo.com/v3` | Brevo API base URL |
 | `EMAIL_USERNAME`, `EMAIL_PASSWORD` | empty | Login happens only when the username is set |
 | `EMAIL_USE_STARTTLS` | `false` | Upgrade the connection with STARTTLS |
 | `EMAIL_TIMEOUT_SECONDS` | `30` | Socket timeout |
@@ -697,12 +728,28 @@ All routes under `/api/v1/admin/*` require `require_admin` (`401` unauthenticate
 and chair example works end to end:
 
 - Materials `WOOD_TABLE` (kg, on hand 100, lead time 3 days, price 2.50), `WOOD_CHAIR` (kg, 0, 2 days, 3.00), `FASTENERS`
-  (unit, 500, 1 day, 0.10), prices in USD effective from 2000-01-01.
+  (unit, 500, 1 day, 0.10), and for the procedures of the other products `WOOD_BOARD`, `VARNISH`, `TREATED_TIMBER`,
+  `ROOF_PANEL`, `ANCHOR`, `FINE_WOOD`, `MUSIC_MECHANISM`, `FRAME_PLATE`, `DRONE_HARDWARE` (stock, lead times and prices in
+  `scripts/seed.py`, `MATERIALS`). Prices in USD effective from 2000-01-01.
 - Operations of the example: `T1` table fabrication 5 days (WOOD_TABLE `p.table_width * 0.01`, owned by the `TABLE`
   component product), `C1` chair fabrication 3 days (WOOD_CHAIR `4`, owned by `CHAIR`), `F1` assembly 1 day (FASTENERS `16`,
   component inputs `table` and `chair`), `F2` packaging 1 day, `F3` transportation from `TRANSPORT_RATE`; dependencies
-  `F1 > F2 > F3`. `EXTERIOR_STUDY`, `MUSIC_BOX` and `DRONE_CHASSIS` get a minimal chain (assembly 1 day, packaging 1 day,
-  transportation) with no materials. The data passes the same validator (V1 to V8) as admin edits (tested).
+  `F1 > F2 > F3`.
+- A procedure for each of the other 11 sellable products (operations, dependencies, material formulas over the
+  parameters, optional conditions). Default totals with the 3-day CO transport rate:
+
+  | Category | Procedure (working days) | Defaults |
+  |---|---|---|
+  | Mueble interior (`INTERIOR_COMPACT`, `INTERIOR_WIDE`) | Corte de tableros (1 or 2, `WOOD_BOARD`) > Lijado y barnizado (1, `VARNISH`) > Ensamble (1) > Empaque (1) > Transporte | 7, 8 |
+  | Mueble exterior (`EXTERIOR_*`) | [Corte de vigas y postes (2 or 3, `TREATED_TIMBER`) > Tratamiento para intemperie (2)] in parallel with Fabricación del techo (2, `ROOF_PANEL`) > Ensamble y anclaje (2 or 3, `ANCHOR`) > Empaque > Transporte | 10, 10, 12 |
+  | Caja musical (`MUSIC_BOX*`) | [Corte y fresado (1, `FINE_WOOD`) > Grabado láser (1, only if `p.engraving`) > Lacado (1)] in parallel with Afinación del mecanismo (1, `MUSIC_MECHANISM`) > Montaje (1) > Empaque > Transporte | 7, 7, 8 |
+  | Chasis dron (`DRONE_*`) | Corte CNC de placas (1 or 2, `FRAME_PLATE` = `0.04 + p.arm_count * p.arm_length * 0.00006`) > Refuerzo de brazos largos (1, only if `p.arm_length > 300`) > Ensamble (1) > Prueba de balance (1, only if `p.arm_count >= 6`) > Empaque > Transporte | 6, 6, 9 |
+
+  Durations are fixed per operation, so the configuration changes the time through conditional steps and through
+  material demand: when a larger configuration needs more material than is in stock, a procurement node with the
+  material lead time is added before the operation (tested with `INTERIOR_WIDE`: 8 days with stock, 12 without).
+  A run also deletes the generic `Assembly/Packaging/Transportation (PLACEHOLDER)` chain that earlier seed versions
+  created for these products. The data passes the same validator (V1 to V8) as admin edits (tested for all 12).
 - Transport rate: country `CO` (country default only), 3 days, 15.00 USD.
 - Pricing parameters: `labor_rate_per_day.FABRICATION` 20, `.ASSEMBLY` 20, `.PACKAGING` 10, `overhead_percent`,
   `margin_percent`, `tax_percent` 0 (so quotations from seed data carry `pricing_configured = false`).

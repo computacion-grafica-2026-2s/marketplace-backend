@@ -47,6 +47,7 @@ from app.core.config import Settings, load_settings_or_exit
 from app.core.database import get_session_factory
 from app.core.logging import configure_logging
 from app.infrastructure.email.base import EmailSender
+from app.infrastructure.email.brevo import BrevoEmailSender
 from app.infrastructure.email.smtp import SmtpEmailSender
 from app.infrastructure.job_queue import queue as job_queue
 from app.infrastructure.job_queue.policy import (
@@ -76,7 +77,17 @@ class HandlerSpec:
     on_final: FinalHook | None = None
 
 
-def build_sender(settings: Settings) -> SmtpEmailSender:
+def build_sender(settings: Settings) -> EmailSender:
+    """The sender chosen by ``EMAIL_PROVIDER`` (Settings already checked that its values are set)."""
+    if settings.EMAIL_PROVIDER == "brevo":
+        assert settings.EMAIL_API_KEY is not None
+        return BrevoEmailSender(
+            api_key=settings.EMAIL_API_KEY.get_secret_value(),
+            from_address=settings.EMAIL_FROM,
+            base_url=str(settings.EMAIL_API_BASE_URL),
+            timeout_seconds=settings.EMAIL_TIMEOUT_SECONDS,
+        )
+    assert settings.EMAIL_HOST is not None and settings.EMAIL_PORT is not None
     return SmtpEmailSender(
         host=settings.EMAIL_HOST,
         port=settings.EMAIL_PORT,

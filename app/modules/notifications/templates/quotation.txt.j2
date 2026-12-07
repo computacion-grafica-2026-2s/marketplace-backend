@@ -1,40 +1,49 @@
-Your quotation {{ c.short_id }} for {{ c.product_name }}
+{{ c.brand }}
+{{ c.tagline }}
 
-PRODUCT AND CONFIGURATION
-Product: {{ c.product_name }}
+{{ c.greeting }}
+
+Preparamos la cotización de tu {{ c.product_name }}. Revisa los detalles y, si todo está bien, confirma tu pedido.
+
+Cotización N.º {{ c.short_id }}
+Total: {{ c.total }} {{ c.currency }}
+Válida hasta el {{ c.expires_text }}
+
+CONFIRMA TU PEDIDO
+Confirmar pedido: {{ c.confirm_url }}
+El enlace abre una página donde revisas la cotización y pulsas Confirmar. No se crea ningún pedido hasta que lo hagas.
+
+TU CONFIGURACIÓN
+Producto: {{ c.product_name }}
 {% for item in c.configuration -%}
 {{ item.label }}: {{ item.value }}
 {% endfor -%}
 {% if c.destination -%}
-Destination: {{ c.destination }}
+Dirección de entrega: {{ c.destination }}
 {% endif %}
-PRICE
+DESGLOSE DEL PRECIO
 {% for line in c.price_lines -%}
 {{ line.label }}: {{ line.value }} {{ c.currency }}
 {% endfor -%}
 Total: {{ c.total }} {{ c.currency }}
 
-PRODUCTION AND DELIVERY ESTIMATE
+TIEMPOS DE PRODUCCIÓN Y ENTREGA
 {% for stage in c.stages -%}
-{{ stage.label }}: {{ stage.value }} working days
+{{ stage.label }}: {{ stage.value }}
 {% endfor -%}
 {% if c.estimate_available -%}
-Estimated delivery date: {{ c.delivery_date }}
+Fecha estimada de entrega: {{ c.delivery_date }}
 {% else -%}
-Estimated delivery date: estimate unavailable
+Fecha estimada de entrega: estimación no disponible
 {% endif -%}
 {{ c.disclaimer }}
 
-VALIDITY
-This quotation expires on {{ c.expires_text }}.
-
-CONFIRM YOUR ORDER
-Confirm order: {{ c.confirm_url }}
-The link opens a page where you review the quotation and press Confirm. Nothing is ordered until you do.
-
 {% if c.delivery_mode == "ATTACHMENT" -%}
-The quotation PDF is attached to this email.
+El PDF de la cotización va adjunto a este correo.
 {%- else -%}
-The quotation PDF is too large to attach. Download it here (the link works until {{ c.download_expires_text }}):
+El PDF de la cotización es demasiado grande para adjuntarlo. Descárgalo aquí (el enlace funciona hasta el {{ c.download_expires_text }}):
 {{ c.download_url }}
 {%- endif %}
+
+--
+Recibes este correo porque solicitaste una cotización en {{ c.brand }}. Si no fuiste tú, ignóralo: no se creará ningún pedido.

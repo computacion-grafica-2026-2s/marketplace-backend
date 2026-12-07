@@ -17,6 +17,7 @@ from app.core.config import Settings
 from app.core.signed_links import sign_pdf_download, verify_pdf_download
 from app.infrastructure.email.fake import FakeEmailSender
 from app.infrastructure.job_queue.policy import CLEANUP_TEMP_PDF
+from app.modules.notifications import rendering
 from app.modules.quotations.models import Quotation
 from app.workers.email_worker import EmailWorker
 from app.workers.quotation_worker import QuotationWorker
@@ -77,12 +78,12 @@ def test_an_oversized_pdf_is_sent_as_a_download_link(
     large_worker.run_once()
     (message,) = sender.sent
     assert message.attachments == ()
-    assert "too large to attach" in message.text_body and "Download the PDF" in message.html_body
+    assert "demasiado grande para adjuntarlo" in message.text_body and "Descargar el PDF" in message.html_body
     path = link_path(sender)
     expires = int(re.search(r"expires=(\d+)", path).group(1))  # type: ignore[union-attr]
     assert expires == int((clock() + timedelta(minutes=60)).timestamp())
     assert (
-        f"works until {(clock() + timedelta(minutes=60)).strftime('%Y-%m-%d %H:%M')} UTC" in message.text_body
+        f"funciona hasta el {rendering.format_moment(clock() + timedelta(minutes=60))}" in message.text_body
     )
     (log,) = logs_of(session, prepared.quotation_id)
     assert (log.status, log.delivery_mode) == ("ACCEPTED", "DOWNLOAD_LINK")
