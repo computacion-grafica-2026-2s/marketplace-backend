@@ -24,6 +24,8 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 PLACEHOLDER_SECRET = "replace_me"
 MIN_PRODUCTION_SECRET_LENGTH = 32
 WEEKDAY_CODES = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
+# Brevo: an attachment of a transactional email must be smaller than 4 MB. Kept below it on purpose.
+BREVO_MAX_ATTACHMENT_BYTES = 3_500_000
 
 
 class SettingsError(RuntimeError):
@@ -169,6 +171,17 @@ class Settings(BaseSettings):
     @property
     def database_url(self) -> str:
         return self.DATABASE_URL.get_secret_value()
+
+    @property
+    def email_attachment_limit_bytes(self) -> int:
+        """Largest PDF that is attached. Above it the email carries a signed download link.
+
+        Brevo rejects a transactional attachment of 4 MB or more with HTTP 400 (a permanent failure), so
+        with ``EMAIL_PROVIDER=brevo`` the configured limit is capped at ``BREVO_MAX_ATTACHMENT_BYTES``.
+        """
+        if self.EMAIL_PROVIDER == "brevo":
+            return min(self.EMAIL_MAX_ATTACHMENT_BYTES, BREVO_MAX_ATTACHMENT_BYTES)
+        return self.EMAIL_MAX_ATTACHMENT_BYTES
 
 
 def format_validation_error(exc: ValidationError) -> str:
