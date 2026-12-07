@@ -553,10 +553,25 @@ Only `status`, `sent_at`, `failure_reason` and `completed_at` of the quotation a
 |---|---|---|
 | `smtp` (default) | `SmtpEmailSender` (`smtplib`, Mailpit locally) | `EMAIL_HOST`, `EMAIL_PORT`, optional `EMAIL_USERNAME`/`EMAIL_PASSWORD`/`EMAIL_USE_STARTTLS` |
 | `brevo` | `BrevoEmailSender`: `POST {EMAIL_API_BASE_URL}/smtp/email` over HTTPS with the `api-key` header | `EMAIL_API_KEY`; `EMAIL_FROM` must be a verified sender of the Brevo account |
+| `resend` | `ResendEmailSender`: `POST {EMAIL_API_BASE_URL}/emails` over HTTPS with `Authorization: Bearer` | `EMAIL_API_KEY`; `EMAIL_FROM` must belong to a domain verified in Resend |
 
-Use `brevo` where outbound SMTP ports are blocked (many PaaS hosts). Brevo answers 429 and 5xx are retried with the job
-backoff; other 4xx (bad key, unverified sender, invalid parameter) fail permanently. The API key, the response body and the
-recipient never reach logs or `email_logs.error_details`. `provider_message_id` is Brevo's `messageId`.
+
+Use `brevo` or `resend` where outbound SMTP ports are blocked (Railway Free, Trial and Hobby plans, and many other PaaS hosts). Their
+429 and 5xx answers are retried with the job backoff; other 4xx (bad key, unverified sender or domain, invalid parameter) fail
+permanently. The API key, the response body and the recipient never reach logs or `email_logs.error_details`.
+`provider_message_id` is Brevo's `messageId` or Resend's `id`.
+
+Resend notes:
+
+- **Domain.** Until a domain is verified in Resend (SPF and DKIM records), the only usable sender is `onboarding@resend.dev` and
+  it only delivers to the email address of the Resend account. Any other recipient gets a 403 `validation_error`, which the
+  sender treats as permanent. Sending to real customers needs a verified domain and an `EMAIL_FROM` on that domain.
+- **Free plan quota.** 100 emails a day and 3,000 a month. Past the daily quota Resend answers 429 `daily_quota_exceeded` (resets
+  at 00:00 UTC). It is retried like any 429, so a quotation can fail with `EMAIL_DELIVERY_FAILED` if the quota stays exhausted
+  for the whole retry window (6 attempts over about an hour).
+- **Attachments.** Up to 40 MB per message (after Base64), so `EMAIL_MAX_ATTACHMENT_BYTES` keeps its 10 MB default.
+- **Errors.** `SendResult.error` is `HTTP <status>` plus the error `name` when it is one of the documented Resend names
+  (for example `HTTP 403 validation_error`). The response `message` is never copied.
 
 ### Content
 
@@ -570,11 +585,11 @@ quotation snapshots are shown in Spanish.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `EMAIL_PROVIDER` | `smtp` | `smtp` or `brevo` (see "Providers") |
+| `EMAIL_PROVIDER` | `smtp` | `smtp`, `brevo` or `resend` (see "Providers") |
 | `EMAIL_HOST`, `EMAIL_PORT` | see `.env.example` | SMTP server, required when `EMAIL_PROVIDER=smtp` |
 | `EMAIL_FROM` | see `.env.example` | Sender, `Display name <address>` or a bare address |
-| `EMAIL_API_KEY` | empty | Brevo API key, required when `EMAIL_PROVIDER=brevo` |
-| `EMAIL_API_BASE_URL` | `https://api.brevo.com/v3` | Brevo API base URL |
+| `EMAIL_API_KEY` | empty | API key, required when `EMAIL_PROVIDER` is `brevo` or `resend` |
+| `EMAIL_API_BASE_URL` | empty | API base URL. Empty: `https://api.brevo.com/v3` for Brevo, `https://api.resend.com` for Resend |
 | `EMAIL_USERNAME`, `EMAIL_PASSWORD` | empty | Login happens only when the username is set |
 | `EMAIL_USE_STARTTLS` | `false` | Upgrade the connection with STARTTLS |
 | `EMAIL_TIMEOUT_SECONDS` | `30` | Socket timeout |

@@ -47,7 +47,10 @@ from app.core.config import Settings, load_settings_or_exit
 from app.core.database import get_session_factory
 from app.core.logging import configure_logging
 from app.infrastructure.email.base import EmailSender
+from app.infrastructure.email.brevo import DEFAULT_BASE_URL as BREVO_DEFAULT_BASE_URL
 from app.infrastructure.email.brevo import BrevoEmailSender
+from app.infrastructure.email.resend import DEFAULT_BASE_URL as RESEND_DEFAULT_BASE_URL
+from app.infrastructure.email.resend import ResendEmailSender
 from app.infrastructure.email.smtp import SmtpEmailSender
 from app.infrastructure.job_queue import queue as job_queue
 from app.infrastructure.job_queue.policy import (
@@ -77,6 +80,10 @@ class HandlerSpec:
     on_final: FinalHook | None = None
 
 
+def _api_base_url(settings: Settings, default: str) -> str:
+    return default if settings.EMAIL_API_BASE_URL is None else str(settings.EMAIL_API_BASE_URL)
+
+
 def build_sender(settings: Settings) -> EmailSender:
     """The sender chosen by ``EMAIL_PROVIDER`` (Settings already checked that its values are set)."""
     if settings.EMAIL_PROVIDER == "brevo":
@@ -84,7 +91,15 @@ def build_sender(settings: Settings) -> EmailSender:
         return BrevoEmailSender(
             api_key=settings.EMAIL_API_KEY.get_secret_value(),
             from_address=settings.EMAIL_FROM,
-            base_url=str(settings.EMAIL_API_BASE_URL),
+            base_url=_api_base_url(settings, BREVO_DEFAULT_BASE_URL),
+            timeout_seconds=settings.EMAIL_TIMEOUT_SECONDS,
+        )
+    if settings.EMAIL_PROVIDER == "resend":
+        assert settings.EMAIL_API_KEY is not None
+        return ResendEmailSender(
+            api_key=settings.EMAIL_API_KEY.get_secret_value(),
+            from_address=settings.EMAIL_FROM,
+            base_url=_api_base_url(settings, RESEND_DEFAULT_BASE_URL),
             timeout_seconds=settings.EMAIL_TIMEOUT_SECONDS,
         )
     assert settings.EMAIL_HOST is not None and settings.EMAIL_PORT is not None

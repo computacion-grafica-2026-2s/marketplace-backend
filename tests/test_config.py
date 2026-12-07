@@ -161,7 +161,7 @@ def test_brevo_needs_an_api_key_and_no_smtp_host(
     loaded = Settings(_env_file=None)
     assert loaded.EMAIL_PROVIDER == "brevo"
     assert loaded.EMAIL_HOST is None
-    assert str(loaded.EMAIL_API_BASE_URL).startswith("https://api.brevo.com/v3")
+    assert loaded.EMAIL_API_BASE_URL is None  # empty: each provider uses its own default URL
 
 
 def test_brevo_api_key_never_appears_in_error_messages(

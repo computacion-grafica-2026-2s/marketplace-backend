@@ -53,18 +53,21 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: SecretStr = Field(min_length=1)
 
-    # Email (behind the EmailSender interface). "smtp" needs EMAIL_HOST and EMAIL_PORT; "brevo" sends
-    # over the Brevo HTTPS API and needs EMAIL_API_KEY.
-    EMAIL_PROVIDER: Literal["smtp", "brevo"] = "smtp"
+    # Email (behind the EmailSender interface). "smtp" needs EMAIL_HOST and EMAIL_PORT; "brevo" and "resend"
+    # send over the provider's HTTPS API and need EMAIL_API_KEY.
+    EMAIL_PROVIDER: Literal["smtp", "brevo", "resend"] = "smtp"
     EMAIL_HOST: str | None = None
     EMAIL_PORT: int | None = Field(default=None, gt=0, le=65535)
     EMAIL_USERNAME: str | None = None
     EMAIL_PASSWORD: SecretStr | None = None
-    # "Display name <address>" or a bare address. With Brevo the address must be a verified sender.
+    # "Display name <address>" or a bare address. With Brevo the address must be a verified sender. With
+    # Resend it must belong to a verified domain (or be onboarding@resend.dev, which only reaches the
+    # account owner).
     EMAIL_FROM: str = Field(min_length=3)
     EMAIL_USE_STARTTLS: bool = False
     EMAIL_API_KEY: SecretStr | None = None
-    EMAIL_API_BASE_URL: AnyHttpUrl = AnyHttpUrl("https://api.brevo.com/v3")
+    # Empty: the default of the chosen provider (Brevo https://api.brevo.com/v3, Resend https://api.resend.com).
+    EMAIL_API_BASE_URL: AnyHttpUrl | None = None
     EMAIL_MAX_ATTACHMENT_BYTES: int = Field(default=10_485_760, gt=0)
     # Connect and read timeout of one SMTP conversation, in seconds.
     EMAIL_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0, le=600)
@@ -109,7 +112,13 @@ class Settings(BaseSettings):
         return _split_csv(value)
 
     @field_validator(
-        "EMAIL_HOST", "EMAIL_PORT", "EMAIL_USERNAME", "SEED_ADMIN_EMAIL", "API_PUBLIC_URL", mode="before"
+        "EMAIL_HOST",
+        "EMAIL_PORT",
+        "EMAIL_USERNAME",
+        "EMAIL_API_BASE_URL",
+        "SEED_ADMIN_EMAIL",
+        "API_PUBLIC_URL",
+        mode="before",
     )
     @classmethod
     def _empty_to_none(cls, value: object) -> object:
