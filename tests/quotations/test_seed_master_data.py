@@ -70,16 +70,22 @@ def test_sample_master_data_content(empty_db: URL, settings: Settings) -> None:
             "WOOD_TABLE": ("kg", D("100"), D("0"), D("3")),
             "WOOD_CHAIR": ("kg", D("0"), D("0"), D("2")),
             "FASTENERS": ("unit", D("500"), D("0"), D("1")),
+            "WOOD_BOARD": ("m2", D("20"), D("0"), D("4")),
+            "VARNISH": ("l", D("10"), D("0"), D("2")),
+            "TREATED_TIMBER": ("m", D("120"), D("0"), D("5")),
+            "ROOF_PANEL": ("m2", D("15"), D("0"), D("6")),
+            "ANCHOR": ("unit", D("40"), D("0"), D("2")),
+            "FINE_WOOD": ("kg", D("5"), D("0"), D("3")),
+            "MUSIC_MECHANISM": ("unit", D("10"), D("0"), D("7")),
+            "FRAME_PLATE": ("m2", D("2"), D("0"), D("5")),
+            "DRONE_HARDWARE": ("unit", D("400"), D("0"), D("2")),
         }
         prices = {
             session.get(Material, p.material_id).code: (p.unit_price, p.currency)  # type: ignore[union-attr]
             for p in session.scalars(select(MaterialPrice))
         }
-        assert prices == {
-            "WOOD_TABLE": (D("2.5"), "USD"),
-            "WOOD_CHAIR": (D("3"), "USD"),
-            "FASTENERS": (D("0.1"), "USD"),
-        }
+        assert prices == {spec.code: (spec.unit_price, "USD") for spec in seed.MATERIALS}
+        assert prices["WOOD_TABLE"] == (D("2.5"), "USD") and prices["FASTENERS"] == (D("0.1"), "USD")
         assert {p.key: p.value for p in session.scalars(select(PricingParameter))} == {
             "labor_rate_per_day.FABRICATION": D("20"),
             "labor_rate_per_day.ASSEMBLY": D("20"),
@@ -99,8 +105,10 @@ def test_sample_master_data_content(empty_db: URL, settings: Settings) -> None:
 
         operations = list(session.scalars(select(ProductionOperation)))
         by_name = {op.name: op for op in operations}
-        # 5 for the table and chair example (INTERIOR_STUDY), 3 for each of the 11 other sellable products.
-        assert len(operations) == 38
+        # 5 for the table and chair example (INTERIOR_STUDY), then per category: 5 for each other interior
+        # product, 6 per exterior product, 7 per music box and 6 per drone chassis.
+        assert len(operations) == 5 + 2 * 5 + 3 * 6 + 3 * 7 + 3 * 6
+        assert not any("PLACEHOLDER)" in op.name for op in operations)  # the old generic chain is gone
         t1, c1 = by_name["T1 Table fabrication"], by_name["C1 Chair fabrication"]
         assert (t1.operation_type, t1.duration_days) == ("FABRICATION", D("5"))
         assert (c1.operation_type, c1.duration_days) == ("FABRICATION", D("3"))
@@ -118,14 +126,23 @@ def test_sample_master_data_content(empty_db: URL, settings: Settings) -> None:
                 select(OperationMaterial).where(OperationMaterial.operation_id == op.id)
             )
         }
-        assert formulas == {
-            ("T1 Table fabrication", "WOOD_TABLE"): "p.table_width * 0.01",
-            ("C1 Chair fabrication", "WOOD_CHAIR"): "4",
-            ("F1 Final assembly", "FASTENERS"): "16",
+        assert formulas[("T1 Table fabrication", "WOOD_TABLE")] == "p.table_width * 0.01"
+        assert formulas[("C1 Chair fabrication", "WOOD_CHAIR")] == "4"
+        assert formulas[("F1 Final assembly", "FASTENERS")] == "16"
+        assert (
+            formulas[("Corte CNC de placas", "FRAME_PLATE")] == "0.04 + p.arm_count * p.arm_length * 0.00006"
+        )
+        assert formulas[("Corte y fresado de la caja", "FINE_WOOD")] == "p.box_width * 0.01"
+        conditions = {op.name: op.condition_expr for op in operations if op.condition_expr is not None}
+        assert conditions == {
+            "Grabado láser": "p.engraving",
+            "Refuerzo de brazos largos": "p.arm_length > 300",
+            "Prueba de balance multirrotor": "p.arm_count >= 6",
         }
         assert count(session, OperationComponentInput) == 2  # table and chair into F1
-        # INTERIOR_STUDY (F1>F2, F2>F3) plus 2 dependencies for each of the 11 other sellable products.
-        assert count(session, OperationDependency) == 24
+        # INTERIOR_STUDY (F1>F2, F2>F3), 4 per other interior product, 5 per exterior product, 6 per music
+        # box and 5 per drone chassis.
+        assert count(session, OperationDependency) == 2 + 2 * 4 + 3 * 5 + 3 * 6 + 3 * 5
     engine.dispose()
 
 
@@ -232,12 +249,28 @@ def test_seed_data_passes_the_validator_and_plans_for_every_sellable_product(
     with Session(engine) as session:
         seed.run(session, settings)
         repository = ProductionRepository(session)
-        for code, params, expected_total in (
+        cases: tuple[tuple[str, dict[str, Decimal | bool], Decimal], ...] = (
             ("INTERIOR_STUDY", {"table_width": D("1200")}, D("10")),
-            ("EXTERIOR_STUDY", {}, D("5")),
-            ("MUSIC_BOX", {}, D("5")),
-            ("DRONE_CHASSIS", {}, D("5")),
-        ):
+            # cut 1 + varnish 1 + assembly 1 + packaging 1 + transport 3
+            ("INTERIOR_COMPACT", {"table_width": D("900")}, D("7")),
+            ("INTERIOR_WIDE", {"table_width": D("1600")}, D("8")),
+            # max(cut 2 + treatment 2, roof 2) + assembly 2 + packaging 1 + transport 3
+            ("EXTERIOR_STUDY", {"wall_length": D("3000")}, D("10")),
+            ("EXTERIOR_PERGOLA", {"wall_length": D("4000")}, D("10")),
+            ("EXTERIOR_GAZEBO", {"wall_length": D("5000")}, D("12")),
+            # max(cut 1 + [engraving 1] + lacquer 1, mechanism 1) + mounting 1 + packaging 1 + transport 3
+            ("MUSIC_BOX_SMALL", {"box_width": D("90"), "engraving": False}, D("7")),
+            ("MUSIC_BOX", {"box_width": D("120"), "engraving": False}, D("7")),
+            ("MUSIC_BOX", {"box_width": D("120"), "engraving": True}, D("8")),
+            ("MUSIC_BOX_LARGE", {"box_width": D("180"), "engraving": True}, D("8")),
+            # cut + [reinforcement if arm > 300] + assembly 1 + [balance if arms >= 6] + packaging 1
+            # + transport 3
+            ("DRONE_CHASSIS", {"arm_length": D("250"), "arm_count": D("4")}, D("6")),
+            ("DRONE_CHASSIS", {"arm_length": D("320"), "arm_count": D("6")}, D("8")),
+            ("DRONE_CHASSIS_LIGHT", {"arm_length": D("180"), "arm_count": D("4")}, D("6")),
+            ("DRONE_CHASSIS_HEAVY", {"arm_length": D("350"), "arm_count": D("6")}, D("9")),
+        )
+        for code, params, expected_total in cases:
             product = product_by_code(session, code)
             catalog = repository.load_catalog(product.id)
             plan = plan_quotation(
@@ -250,7 +283,79 @@ def test_seed_data_passes_the_validator_and_plans_for_every_sellable_product(
                 transport_duration_days=D("3"),
             )
             assert plan.estimate_status is EstimateStatus.AVAILABLE, code
-            assert plan.schedule.total_days == expected_total, code
+            assert plan.schedule.total_days == expected_total, (code, params)
+        planned = {op.product_code for op in seed.OPERATIONS}
+        sellable = {spec.code for spec in seed.CATALOG if spec.product_type == "SELLABLE"}
+        assert sellable <= planned  # every sellable product has a procedure
+    engine.dispose()
+
+
+def test_a_configuration_that_needs_more_material_than_in_stock_adds_procurement_time(
+    empty_db: URL, settings: Settings
+) -> None:
+    """Wider desks need more board: when stock runs short the lead time (4 days) goes on the critical path."""
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        seed.run(session, settings)
+        session.execute(update(Material).where(Material.code == "WOOD_BOARD").values(on_hand_quantity=D("2")))
+        repository = ProductionRepository(session)
+        product = product_by_code(session, "INTERIOR_WIDE")
+        catalog = repository.load_catalog(product.id)
+        totals = {}
+        for width in (D("1000"), D("2000")):  # 1.5 m2 fits the 2 m2 in stock, 3 m2 does not
+            plan = plan_quotation(
+                catalog,
+                str(product.id),
+                {"table_width": width},
+                repository.load_materials_for(catalog),
+                WorkingCalendar(),
+                WEDNESDAY.date(),
+                transport_duration_days=D("3"),
+            )
+            totals[width] = plan.schedule.total_days
+        assert totals == {D("1000"): D("8"), D("2000"): D("12")}
+    engine.dispose()
+
+
+def test_reseeding_a_database_with_the_old_generic_chain_replaces_it(
+    empty_db: URL, settings: Settings
+) -> None:
+    """Databases seeded before the procedures existed have "Assembly (PLACEHOLDER)" and friends."""
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        seed.seed_reference_data(session)
+        product = product_by_code(session, "MUSIC_BOX")
+        old = [
+            ProductionOperation(product_id=product.id, name=name, operation_type=kind, duration_days=D("1"))
+            for name, kind in (
+                ("Assembly (PLACEHOLDER)", "ASSEMBLY"),
+                ("Packaging (PLACEHOLDER)", "PACKAGING"),
+            )
+        ]
+        session.add_all(old)
+        session.flush()
+        session.add(OperationDependency(predecessor_operation_id=old[0].id, successor_operation_id=old[1].id))
+        session.commit()
+
+        seed.run(session, settings)
+        names = set(
+            session.scalars(
+                select(ProductionOperation.name).where(ProductionOperation.product_id == product.id)
+            )
+        )
+        assert names == {op.name for op in seed.OPERATIONS if op.product_code == "MUSIC_BOX"}
+        repository = ProductionRepository(session)
+        catalog = repository.load_catalog(product.id)
+        plan = plan_quotation(
+            catalog,
+            str(product.id),
+            {"box_width": D("120"), "engraving": False},
+            repository.load_materials_for(catalog),
+            WorkingCalendar(),
+            WEDNESDAY.date(),
+            transport_duration_days=D("3"),
+        )
+        assert plan.schedule.total_days == D("7")
     engine.dispose()
 
 
