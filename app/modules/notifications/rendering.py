@@ -10,13 +10,18 @@ that reach the Subject header have control characters removed (no header injecti
 
 Which price lines a customer may see is a business decision that is still open: ``customer_visible_lines``
 is the one place that decides. Today it shows every line of the pricing snapshot.
+
+Customer-facing text is Spanish (es-CO): amounts use "." for thousands and "," for decimals, dates are
+written out ("8 de diciembre de 2026") and moments are shown in Colombia time (UTC-5, no daylight saving).
+The HTML bodies share ``_layout.html.j2``: a table-based, inline-styled layout that email clients render
+consistently (Gmail, Outlook, Apple Mail), with a hidden preheader, a header band and a footer.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -28,17 +33,57 @@ TEMPLATE_DIRECTORY = Path(__file__).resolve().parent / "templates"
 ATTACHMENT = "ATTACHMENT"
 DOWNLOAD_LINK = "DOWNLOAD_LINK"
 
+BRAND_NAME = "Productos paramétricos"
+BRAND_TAGLINE = "Diseño y fabricación a la medida"
+
 DISCLAIMER = (
-    "The delivery date is an estimate in working days. Transport time is an approximation and not a "
-    "carrier commitment."
+    "La fecha de entrega es una estimación en días hábiles. El tiempo de transporte es aproximado y no "
+    "es un compromiso de la transportadora."
 )
+# Disclaimers stored in quotation snapshots before the emails were translated, shown in Spanish.
+_KNOWN_DISCLAIMERS = {
+    "The delivery date is an estimate in working days. Transport time is an approximation and not a "
+    "carrier commitment.",
+    "Planning estimate in working days, not a carrier commitment. Transportation time is counted in "
+    "working days as an approximation.",
+}
 
 STAGE_LABELS: tuple[tuple[str, str], ...] = (
-    ("procurement_duration", "Procurement"),
-    ("fabrication_duration", "Fabrication"),
-    ("assembly_duration", "Assembly"),
-    ("packaging_duration", "Packaging"),
-    ("transportation_duration", "Transportation"),
+    ("procurement_duration", "Compra de materiales"),
+    ("fabrication_duration", "Fabricación"),
+    ("assembly_duration", "Ensamble"),
+    ("packaging_duration", "Empaque"),
+    ("transportation_duration", "Transporte"),
+)
+
+# Spanish labels of the pricing snapshot line codes (quotations/pricing.py). Unknown codes keep their label.
+PRICE_LINE_LABELS = {
+    "MATERIALS": "Materiales",
+    "MANUFACTURING": "Fabricación",
+    "ASSEMBLY": "Ensamble",
+    "PACKAGING": "Empaque",
+    "TRANSPORT": "Transporte",
+    "OVERHEAD": "Costos indirectos",
+    "MARGIN": "Margen",
+    "TAX": "Impuestos",
+}
+
+# Colombia has no daylight saving time, so a fixed offset is exact (and needs no tz database).
+DISPLAY_TIMEZONE = timezone(timedelta(hours=-5), "COT")
+DISPLAY_TIMEZONE_LABEL = "hora de Colombia"
+MONTHS = (
+    "enero",
+    "febrero",
+    "marzo",
+    "abril",
+    "mayo",
+    "junio",
+    "julio",
+    "agosto",
+    "septiembre",
+    "octubre",
+    "noviembre",
+    "diciembre",
 )
 
 _ENVIRONMENT = Environment(
@@ -93,6 +138,7 @@ class QuotationEmailInput:
     download_url: str | None = None
     download_expires_at: datetime | None = None
     disclaimer: str = DISCLAIMER
+    customer_name: str | None = None
 
 
 # --------------------------------------------------------------------------------------- formatting
@@ -126,9 +172,44 @@ def canonical(value: Decimal) -> str:
     return text or "0"
 
 
+def money_es(value: str | Decimal | None) -> str:
+    """``money`` with Spanish separators: ``1234.5`` becomes ``1.234,50``."""
+    text = money(value)
+    if text == "-":
+        return text
+    sign = "-" if text.startswith("-") else ""
+    integer, _, fraction = text.lstrip("-").partition(".")
+    grouped = f"{int(integer):,}".replace(",", ".")
+    return f"{sign}{grouped},{fraction}"
+
+
+def days_text(value: Decimal) -> str:
+    """``5`` -> ``5 días hábiles``, ``1`` -> ``1 día hábil``, ``3.5`` -> ``3,5 días hábiles``."""
+    number = canonical(value)
+    unit = "día hábil" if number == "1" else "días hábiles"
+    return f"{number.replace('.', ',')} {unit}"
+
+
+def format_date(day: date) -> str:
+    """``8 de diciembre de 2026``."""
+    return f"{day.day} de {MONTHS[day.month - 1]} de {day.year}"
+
+
 def format_moment(moment: datetime) -> str:
-    """``2026-12-02 09:00 UTC`` (the time zone is always shown)."""
-    return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    """``2 de diciembre de 2026, 04:30 (hora de Colombia)`` (the time zone is always named)."""
+    local = moment.astimezone(UTC).astimezone(DISPLAY_TIMEZONE)
+    return f"{format_date(local.date())}, {local:%H:%M} ({DISPLAY_TIMEZONE_LABEL})"
+
+
+def localized_disclaimer(text: str | None) -> str:
+    if not text or text in _KNOWN_DISCLAIMERS:
+        return DISCLAIMER
+    return text
+
+
+def greeting(name: str | None) -> str:
+    cleaned = clean_line(name or "")
+    return f"Hola, {cleaned}:" if cleaned else "Hola:"
 
 
 def customer_visible_lines(lines: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
@@ -141,11 +222,13 @@ def customer_visible_lines(lines: Sequence[Mapping[str, Any]]) -> list[Mapping[s
 
 def _format_configuration_value(definition: ParameterDefinition | None, value: Any) -> str:
     if isinstance(value, bool):
-        text = "Yes" if value else "No"
+        text = "Sí" if value else "No"
     else:
         text = str(value)  # numbers are canonical decimal strings in the snapshot: shown exactly as stored
         if definition is not None and definition.data_type == "ENUM":
             text = dict(definition.options).get(text, text)
+        elif definition is not None and definition.data_type in ("NUMBER", "INTEGER"):
+            text = text.replace(".", ",")  # same digits, Spanish decimal comma
     if (
         definition is not None
         and definition.unit
@@ -182,18 +265,20 @@ def destination_text(destination: Mapping[str, Any]) -> str:
 
 def _price_lines(snapshot: Mapping[str, Any]) -> list[LabelValue]:
     raw = snapshot.get("lines") or []
-    return [
-        LabelValue(clean_line(str(line.get("label", line.get("code", "")))), money(line.get("amount")))
-        for line in customer_visible_lines(raw)
-    ]
+    result: list[LabelValue] = []
+    for line in customer_visible_lines(raw):
+        code = str(line.get("code", ""))
+        label = PRICE_LINE_LABELS.get(code) or str(line.get("label", code))
+        result.append(LabelValue(clean_line(label), money_es(line.get("amount"))))
+    return result
 
 
 def _stages(durations: Mapping[str, Decimal | None]) -> list[LabelValue]:
     result: list[LabelValue] = []
     for key, label in STAGE_LABELS:
         days = durations.get(key)
-        if days is not None:
-            result.append(LabelValue(label, canonical(days)))
+        if days is not None and days != 0:  # a stage that takes no time (e.g. stock on hand) is noise
+            result.append(LabelValue(label, days_text(days)))
     return result
 
 
@@ -205,23 +290,30 @@ def _render(name: str, context: Mapping[str, Any]) -> str:
 
 
 def quotation_subject(identifier: str, product_name: str) -> str:
-    return f"Your quotation {short_id(identifier)} for {clean_line(product_name)}"
+    return f"Tu cotización {short_id(identifier)}: {clean_line(product_name)}"
+
+
+def order_subject(identifier: str) -> str:
+    return f"Pedido {short_id(identifier)} confirmado"
 
 
 def render_quotation_email(data: QuotationEmailInput) -> RenderedEmail:
     estimate_available = data.estimate_status == "AVAILABLE" and data.estimated_delivery_date is not None
     context: dict[str, Any] = {
+        "brand": BRAND_NAME,
+        "tagline": BRAND_TAGLINE,
+        "greeting": greeting(data.customer_name),
         "short_id": short_id(data.quotation_id),
         "product_name": clean_line(data.product_name),
         "configuration": configuration_lines(data.configuration, data.definitions),
         "destination": destination_text(data.destination),
         "price_lines": _price_lines(data.pricing_snapshot),
-        "total": money(data.total_price),
+        "total": money_es(data.total_price),
         "currency": data.currency,
         "stages": _stages(data.stage_durations),
         "estimate_available": estimate_available,
-        "delivery_date": data.estimated_delivery_date.isoformat() if data.estimated_delivery_date else None,
-        "disclaimer": data.disclaimer,
+        "delivery_date": format_date(data.estimated_delivery_date) if data.estimated_delivery_date else None,
+        "disclaimer": localized_disclaimer(data.disclaimer),
         "expires_text": format_moment(data.expires_at),
         "confirm_url": data.confirm_url,
         "delivery_mode": data.delivery_mode,
@@ -246,22 +338,30 @@ class OrderEmailInput:
     estimated_delivery_date: date | None
     order_url: str
     disclaimer: str = DISCLAIMER
+    customer_name: str | None = None
+    total_price: Decimal | None = None
+    currency: str | None = None
 
 
 def render_order_confirmation_email(data: OrderEmailInput) -> RenderedEmail:
     estimate_available = data.estimate_status == "AVAILABLE" and data.estimated_delivery_date is not None
     context: dict[str, Any] = {
+        "brand": BRAND_NAME,
+        "tagline": BRAND_TAGLINE,
+        "greeting": greeting(data.customer_name),
         "short_id": short_id(data.order_id),
         "order_id": data.order_id,
         "product_name": clean_line(data.product_name),
         "confirmed_text": format_moment(data.confirmed_at),
         "estimate_available": estimate_available,
-        "delivery_date": data.estimated_delivery_date.isoformat() if data.estimated_delivery_date else None,
-        "disclaimer": data.disclaimer,
+        "delivery_date": format_date(data.estimated_delivery_date) if data.estimated_delivery_date else None,
+        "disclaimer": localized_disclaimer(data.disclaimer),
         "order_url": data.order_url,
+        "total": money_es(data.total_price) if data.total_price is not None else None,
+        "currency": data.currency or "",
     }
     return RenderedEmail(
-        subject=f"Your order {short_id(data.order_id)} is confirmed",
+        subject=order_subject(data.order_id),
         text_body=_render("order_confirmation.txt.j2", context),
         html_body=_render("order_confirmation.html.j2", context),
     )

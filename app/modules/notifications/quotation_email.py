@@ -152,6 +152,7 @@ def _load(deps: EmailDependencies, quotation_id: uuid.UUID) -> _Loaded | None:
             confirm_url="",
             delivery_mode=rendering.ATTACHMENT,
             disclaimer=str(assumptions.get("estimate_disclaimer") or rendering.DISCLAIMER),
+            customer_name=user.name,
         )
         return _Loaded(quotation.id, quotation.status, quotation.expires_at, user.email, email_input)
 

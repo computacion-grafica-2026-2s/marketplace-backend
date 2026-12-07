@@ -1,19 +1,40 @@
-<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Your order {{ c.short_id }} is confirmed</title></head>
-<body style="font-family: Arial, Helvetica, sans-serif; color: #222; max-width: 640px; margin: 0 auto; padding: 16px;">
-<h1 style="font-size: 20px;">Your order {{ c.short_id }} is confirmed</h1>
-<table cellpadding="4" cellspacing="0" style="border-collapse: collapse;">
-  <tr><td><strong>Order</strong></td><td>{{ c.order_id }}</td></tr>
-  <tr><td><strong>Product</strong></td><td>{{ c.product_name }}</td></tr>
-  <tr><td><strong>Confirmed on</strong></td><td>{{ c.confirmed_text }}</td></tr>
+{% extends "_layout.html.j2" %}
+{% set th = "padding: 8px 0; border-bottom: 1px solid #e5e7eb; color: #6b7280; font-size: 14px;" %}
+{% set td = "padding: 8px 0; border-bottom: 1px solid #e5e7eb; font-size: 14px; text-align: right; color: #111827;" %}
+{% block title %}Pedido {{ c.short_id }} confirmado{% endblock %}
+{% block preheader %}Recibimos tu pedido de {{ c.product_name }}.{% if c.estimate_available %} Entrega estimada: {{ c.delivery_date }}.{% endif %}{% endblock %}
+{% block content %}
+<p style="margin: 0 0 12px 0;">{{ c.greeting }}</p>
+<p style="margin: 0 0 20px 0;">¡Gracias por tu compra! Tu pedido <strong>N.º {{ c.short_id }}</strong> quedó confirmado.</p>
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+  <tr><td style="{{ th }}">Producto</td><td style="{{ td }}">{{ c.product_name }}</td></tr>
+{% if c.total %}
+  <tr><td style="{{ th }}">Total</td><td style="{{ td }} font-weight: bold;">{{ c.total }} {{ c.currency }}</td></tr>
+{% endif %}
+  <tr><td style="{{ th }}">Confirmado el</td><td style="{{ td }}">{{ c.confirmed_text }}</td></tr>
 {% if c.estimate_available %}
-  <tr><td><strong>Expected delivery</strong></td><td>{{ c.delivery_date }}</td></tr>
+  <tr><td style="{{ th }}">Entrega estimada</td><td style="{{ td }} font-weight: bold;">{{ c.delivery_date }}</td></tr>
 {% else %}
-  <tr><td><strong>Expected delivery</strong></td><td>estimate unavailable</td></tr>
+  <tr><td style="{{ th }}">Entrega estimada</td><td style="{{ td }}">estimación no disponible</td></tr>
 {% endif %}
 </table>
-<p style="font-size: 13px; color: #555;">{{ c.disclaimer }}</p>
-<p><a href="{{ c.order_url }}">View your order</a></p>
-</body>
-</html>
+<p style="margin: 8px 0 0 0; font-size: 12px; color: #6b7280;">{{ c.disclaimer }}</p>
+
+<h2 style="margin: 28px 0 8px 0; font-size: 16px; color: #111827;">¿Qué sigue?</h2>
+<ol style="margin: 0; padding-left: 20px; font-size: 14px; color: #374151;">
+  <li style="padding-bottom: 4px;">Reservamos los materiales de tu pedido.</li>
+  <li style="padding-bottom: 4px;">Fabricamos, ensamblamos y empacamos tu producto.</li>
+  <li>Lo enviamos a la dirección de entrega que indicaste.</li>
+</ol>
+
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 24px 0 8px 0;">
+  <tr>
+    <td align="center" bgcolor="#111827" style="border-radius: 6px;">
+      <a href="{{ c.order_url }}" style="display: inline-block; padding: 13px 28px; font-family: Arial, Helvetica, sans-serif; font-size: 15px; font-weight: bold; color: #ffffff; text-decoration: none; border-radius: 6px;">Ver mi pedido</a>
+    </td>
+  </tr>
+</table>
+<p style="margin: 0; font-size: 13px; color: #6b7280;">Puedes consultar el estado de tu pedido en cualquier momento desde tu cuenta.</p>
+{% endblock %}
+{% block footer %}Referencia completa del pedido: {{ c.order_id }}<br>Recibes este correo porque confirmaste un pedido en {{ c.brand }}.{% endblock %}

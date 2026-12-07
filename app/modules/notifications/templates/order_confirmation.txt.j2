@@ -1,13 +1,30 @@
-Your order {{ c.short_id }} is confirmed
+{{ c.brand }}
+{{ c.tagline }}
 
-Order: {{ c.order_id }}
-Product: {{ c.product_name }}
-Confirmed on: {{ c.confirmed_text }}
+{{ c.greeting }}
+
+¡Gracias por tu compra! Tu pedido N.º {{ c.short_id }} quedó confirmado.
+
+Producto: {{ c.product_name }}
+{% if c.total -%}
+Total: {{ c.total }} {{ c.currency }}
+{% endif -%}
+Confirmado el: {{ c.confirmed_text }}
 {% if c.estimate_available -%}
-Expected delivery: {{ c.delivery_date }}
+Entrega estimada: {{ c.delivery_date }}
 {% else -%}
-Expected delivery: estimate unavailable
+Entrega estimada: estimación no disponible
 {% endif -%}
 {{ c.disclaimer }}
 
-View your order: {{ c.order_url }}
+¿QUÉ SIGUE?
+1. Reservamos los materiales de tu pedido.
+2. Fabricamos, ensamblamos y empacamos tu producto.
+3. Lo enviamos a la dirección de entrega que indicaste.
+
+Ver mi pedido: {{ c.order_url }}
+Puedes consultar el estado de tu pedido en cualquier momento desde tu cuenta.
+
+--
+Referencia completa del pedido: {{ c.order_id }}
+Recibes este correo porque confirmaste un pedido en {{ c.brand }}.

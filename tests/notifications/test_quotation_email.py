@@ -16,7 +16,7 @@ from app.infrastructure.email.fake import FakeEmailSender
 from app.infrastructure.job_queue import queue as jq
 from app.infrastructure.job_queue.models import Job
 from app.infrastructure.job_queue.policy import CLEANUP_TEMP_PDF, SEND_QUOTATION_EMAIL, WORKER_BACKEND
-from app.modules.notifications import quotation_email
+from app.modules.notifications import quotation_email, rendering
 from app.modules.quotations.models import Quotation
 from app.workers.email_worker import EmailWorker
 from tests.cad.conftest import reload_job
@@ -53,7 +53,7 @@ def test_happy_path_sends_one_email_with_the_pdf_and_a_matching_token(
     assert len(sender.sent) == 1
     message = sender.sent[0]
     quotation = quotation_row(session, prepared.quotation_id)
-    assert message.subject.startswith(f"Your quotation {str(prepared.quotation_id)[:8]} for ")
+    assert message.subject.startswith(f"Tu cotización {str(prepared.quotation_id)[:8]}: ")
     assert len(message.attachments) == 1
     assert message.attachments[0].content == prepared.pdf
     assert message.attachments[0].mime_type == "application/pdf"
@@ -96,16 +96,17 @@ def test_the_email_content_comes_from_the_snapshot(
     message = sender.sent[0]
     quotation = quotation_row(session, prepared.quotation_id)
     body = message.text_body
-    assert f"Total: {quotation.total_price} USD" in body
-    assert "Product: " in body and "Ancho de la mesa" in body  # display name of the parameter definition
+    assert f"Total: {rendering.money_es(quotation.total_price)} USD" in body
+    assert "Producto: " in body and "Ancho de la mesa" in body  # display name of the parameter definition
     assert "1200" in body and "roble" in body.lower()  # ENUM shown by its label (oak -> Roble)
-    assert "Estimated delivery date:" in body
-    assert "not a carrier commitment" in body
-    assert re.search(r"expires on \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC", body)
-    for label in ("Procurement", "Fabrication", "Assembly", "Packaging", "Transportation"):
-        assert label in body and label in message.html_body
-    assert "Materials" in body  # price breakdown lines of the pricing snapshot
-    assert "The quotation PDF is attached" in body
+    assert "Fecha estimada de entrega:" in body
+    assert "no es un compromiso de la transportadora" in body
+    assert re.search(r"Válida hasta el \d{1,2} de [a-z]+ de \d{4}, \d{2}:\d{2} \(hora de Colombia\)", body)
+    for key, label in rendering.STAGE_LABELS:
+        if getattr(quotation, key):  # stages that take time are listed
+            assert label in body and label in message.html_body
+    assert "Materiales" in body  # price breakdown lines of the pricing snapshot
+    assert "El PDF de la cotización va adjunto" in body
 
 
 def test_running_the_handler_twice_sends_one_email(
