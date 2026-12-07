@@ -16,12 +16,12 @@ dependencies = [
     "python-multipart==0.0.34",
     "jsonschema==4.26.0",
     "jinja2==3.1.6",
+    "httpx==0.28.1",
 ]
 
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
-    "httpx==0.28.1",
     "ruff==0.17.6",
     "mypy==2.4.1",
     "types-jsonschema==4.26.0.20261006",
