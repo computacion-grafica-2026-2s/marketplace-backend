@@ -18,8 +18,8 @@ live token is
    Each attempt issues its own token, so a retry revokes the token of the attempt before and exactly one token
    is live at any time. The raw token lives in memory only.
 6. Render from the snapshot, then pick the delivery mode: ``ATTACHMENT`` when the PDF is not larger than
-   ``EMAIL_MAX_ATTACHMENT_BYTES``, else ``DOWNLOAD_LINK`` with a signed link valid for
-   ``DOWNLOAD_LINK_TTL_MINUTES``.
+   ``Settings.email_attachment_limit_bytes`` (``EMAIL_MAX_ATTACHMENT_BYTES``, capped for Brevo), else
+   ``DOWNLOAD_LINK`` with a signed link valid for ``DOWNLOAD_LINK_TTL_MINUTES``.
 7. Insert ``email_logs`` ``PENDING`` (``attempt`` = the job attempt), send, then record ``ACCEPTED`` or
    ``FAILED`` in a new transaction.
 8. On acceptance, one transaction sets the quotation ``SENT`` (``sent_at``) and enqueues ``CLEANUP_TEMP_PDF``
@@ -316,7 +316,7 @@ def send_quotation_email(deps: EmailDependencies, job: ClaimedJob) -> dict[str, 
 
     # 6. content and delivery mode
     settings = deps.settings
-    if len(pdf) <= settings.EMAIL_MAX_ATTACHMENT_BYTES:
+    if len(pdf) <= settings.email_attachment_limit_bytes:
         mode = rendering.ATTACHMENT
         download_url = None
         download_expires = None

@@ -528,7 +528,7 @@ It polls like the quotation worker (`WORKER_POLL_INTERVAL_SECONDS`), claims only
 3. The PDF is read through the storage helper from `temp_pdf_ref`, validated against `^[a-f0-9]{32}\.pdf$` first (a path-like value is never used). The SHA-256 is verified when the payload has it. A missing, altered or invalid file gives a non-retryable error and quotation `FAILED` with `EMAIL_PDF_MISSING`.
 4. Short transaction (quotation row locked): revoke the live confirmation token, insert a new one. Exactly one live token exists at any time; each attempt issues its own.
 5. Rendering uses the quotation snapshot (`pricing_snapshot`, `assumptions_snapshot`, `configuration`, `destination`, stage durations) and `quotation_materials`, not live master data. Parameter display names come from the product definition when a parameter still exists, otherwise the raw name is shown.
-6. Delivery mode: `ATTACHMENT` when the PDF is at most `EMAIL_MAX_ATTACHMENT_BYTES`, otherwise `DOWNLOAD_LINK`.
+6. Delivery mode: `ATTACHMENT` when the PDF is at most `EMAIL_MAX_ATTACHMENT_BYTES` (capped at 3,500,000 bytes when `EMAIL_PROVIDER=brevo`, see "Settings"), otherwise `DOWNLOAD_LINK`.
 7. `email_logs` row `PENDING`, `EmailSender.send` with no transaction open, then `ACCEPTED` (provider message id, `accepted_at`) or `FAILED` (safe text) in a new transaction.
 8. On acceptance one transaction sets the quotation `SENT` (`sent_at`) and enqueues `CLEANUP_TEMP_PDF` (`cleanup:{quotation_id}:{run}`, payload `{temp_pdf_ref}`). The cleanup tolerates a missing file.
 9. Retryable failure: the job returns to `PENDING` with backoff (6 attempts, 1 minute doubling to 1 hour) and the PDF stays. When the queue marks the job `DEAD` its final hook sets the quotation `FAILED` with `EMAIL_DELIVERY_FAILED`. A permanent failure sets that state at once.
@@ -578,7 +578,7 @@ quotation snapshots are shown in Spanish.
 | `EMAIL_USERNAME`, `EMAIL_PASSWORD` | empty | Login happens only when the username is set |
 | `EMAIL_USE_STARTTLS` | `false` | Upgrade the connection with STARTTLS |
 | `EMAIL_TIMEOUT_SECONDS` | `30` | Socket timeout |
-| `EMAIL_MAX_ATTACHMENT_BYTES` | `10485760` | Larger PDFs are sent as a download link |
+| `EMAIL_MAX_ATTACHMENT_BYTES` | `10485760` | Larger PDFs are sent as a download link. With `EMAIL_PROVIDER=brevo` the effective limit is at most 3,500,000 bytes, because Brevo rejects transactional attachments of 4 MB or more (HTTP 400, a permanent failure) |
 | `DOWNLOAD_LINK_TTL_MINUTES` | `60` | Lifetime of the signed link |
 | `API_PUBLIC_URL` | empty | Public origin of this API for the download link |
 
