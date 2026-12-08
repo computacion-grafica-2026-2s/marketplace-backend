@@ -255,16 +255,17 @@ def test_weekend_calculation_starts_on_monday(
 @pytest.mark.parametrize(
     ("code", "days", "total", "materials"),
     [
-        # max(cut 2 + treatment 2, roof 2) + assembly 2 + packaging 1 + transport 3
-        # materials 234 + fabrication 6 days x 20 + assembly 2 x 20 + packaging 10 + transport 15
+        # max(cut 2 + treatment 2, umbrella 2) + assembly 2 + packaging 1 + transport 3
+        # materials 179 + fabrication 6 days x 20 + assembly 2 x 20 + packaging 10 + transport 15
         (
-            "EXTERIOR_STUDY",
+            "EXTERIOR_TABLE_3D",
             D("10"),
-            D("419.00"),
+            D("364.00"),
             {"TREATED_TIMBER", "VARNISH", "ROOF_PANEL", "ANCHOR", "FASTENERS"},
         ),
-        # max(cut 1 + lacquer 1, mechanism 1) + mounting 1 + packaging 1 + transport 3 (no engraving)
-        ("MUSIC_BOX", D("7"), D("131.50"), {"FINE_WOOD", "VARNISH", "MUSIC_MECHANISM", "FASTENERS"}),
+        # max(cut 1 + engraving 1 + lacquer 1, mechanism 1) + mounting 1 + packaging 1 + transport 3
+        # materials 26.50 + fabrication 4 days x 20 + assembly 20 + packaging 10 + transport 15
+        ("MUSIC_BOX_3D", D("8"), D("151.50"), {"FINE_WOOD", "VARNISH", "MUSIC_MECHANISM", "FASTENERS"}),
         # cut 1 + assembly 1 + packaging 1 + transport 3 (arms of 250 mm, 4 arms: no conditional step)
         ("DRONE_CHASSIS", D("6"), D("75.80"), {"FRAME_PLATE", "DRONE_HARDWARE"}),
     ],

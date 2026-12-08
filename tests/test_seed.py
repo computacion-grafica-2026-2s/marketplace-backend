@@ -24,12 +24,8 @@ SELLABLE_CODES = {
     "INTERIOR_STUDY",
     "INTERIOR_COMPACT",
     "INTERIOR_WIDE",
-    "EXTERIOR_STUDY",
-    "EXTERIOR_PERGOLA",
-    "EXTERIOR_GAZEBO",
-    "MUSIC_BOX_SMALL",
-    "MUSIC_BOX",
-    "MUSIC_BOX_LARGE",
+    "EXTERIOR_TABLE_3D",
+    "MUSIC_BOX_3D",
     "DRONE_CHASSIS",
     "DRONE_CHASSIS_LIGHT",
     "DRONE_CHASSIS_HEAVY",
@@ -37,9 +33,9 @@ SELLABLE_CODES = {
 COMPONENT_CODES = {"TABLE", "CHAIR"}
 # Every sellable product maps to one of these four Inventor templates (variants share a template).
 VALID_TEMPLATE_IDS = {"interior-study", "exterior-study", "music-box", "drone-chassis"}
-# Catalog totals (12 sellable + 2 components, and the parameters across all of them).
-TOTAL_PRODUCTS = 14
-TOTAL_PARAMETERS = 31
+# Catalog totals (8 sellable + 2 components, and the parameters across all of them).
+TOTAL_PRODUCTS = 10
+TOTAL_PARAMETERS = 22
 TOTAL_COMPONENTS = 2
 ADMIN_EMAIL = "seed-admin@example.invalid"
 ADMIN_PASSWORD = "a-long-seed-password"
@@ -145,6 +141,74 @@ def test_catalog_content(empty_db: URL) -> None:
             "pricing_parameters",
         ):
             assert session.execute(text(f"SELECT count(*) FROM {table}")).scalar_one() == 0
+    engine.dispose()
+
+
+def test_retired_products_are_deactivated_not_deleted(empty_db: URL) -> None:
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        session.add_all(
+            Product(
+                code=code,
+                name=code,
+                category="PLACEHOLDER",
+                product_type="SELLABLE",
+                inventor_template_id="music-box",
+                is_active=True,
+            )
+            for code in seed.RETIRED_PRODUCT_CODES
+        )
+        session.commit()
+        assert set(seed.RETIRED_PRODUCT_CODES).isdisjoint(spec.code for spec in seed.CATALOG)
+        states = []
+        for _ in range(2):
+            seed.seed_reference_data(session)
+            session.commit()
+            states.append(
+                {
+                    p.code: p.is_active
+                    for p in session.scalars(
+                        select(Product).where(Product.code.in_(seed.RETIRED_PRODUCT_CODES))
+                    )
+                }
+            )
+        assert states[0] == states[1] == dict.fromkeys(seed.RETIRED_PRODUCT_CODES, False)
+        assert counts(session)["products"] == TOTAL_PRODUCTS + len(seed.RETIRED_PRODUCT_CODES)
+        active = {p.code for p in session.scalars(select(Product).where(Product.is_active.is_(True)))}
+        assert active == SELLABLE_CODES | COMPONENT_CODES
+    engine.dispose()
+
+
+def test_3d_catalog_products_have_the_contract_parameters(empty_db: URL) -> None:
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        seed.seed_reference_data(session)
+        session.commit()
+        expected = {
+            "MUSIC_BOX_3D": {
+                "diseno": ["abanico", "floral", "llamas", "mandala", "rombos"],
+                "tamano": ["pequeno", "mediano", "grande"],
+            },
+            "EXTERIOR_TABLE_3D": {
+                "forma": ["rectangular", "hexagonal"],
+                "capacidad": ["4", "6", "8"],
+                "sombrilla": ["ninguna", "abierta", "cerrada"],
+                "acabado": ["madera", "acero"],
+            },
+        }
+        for code, parameters in expected.items():
+            product = session.scalars(select(Product).where(Product.code == code)).one()
+            rows = list(
+                session.scalars(
+                    select(ProductParameter)
+                    .where(ProductParameter.product_id == product.id)
+                    .order_by(ProductParameter.display_order)
+                )
+            )
+            assert {r.name: [o["value"] for o in r.options or []] for r in rows} == parameters
+            assert all(r.data_type == "ENUM" and r.is_required for r in rows)
+            for r in rows:  # the default is one of the options
+                assert r.default_value in [o["value"] for o in r.options or []]
     engine.dispose()
 
 

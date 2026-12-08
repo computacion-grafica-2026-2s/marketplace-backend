@@ -487,7 +487,7 @@ def test_cross_product_edge_is_refused(
     client: TestClient, admin_headers: dict[str, str], session: Session
 ) -> None:
     a = structure(client, admin_headers, product_id(session, "INTERIOR_STUDY"))
-    b = structure(client, admin_headers, product_id(session, "EXTERIOR_STUDY"))
+    b = structure(client, admin_headers, product_id(session, "EXTERIOR_TABLE_3D"))
     before = snapshot(session)
     response = post(
         client,
@@ -569,7 +569,7 @@ def test_good_formula_is_accepted(
 def test_missing_or_extra_terminal_is_refused_for_an_active_sellable_product(
     client: TestClient, admin_headers: dict[str, str], session: Session
 ) -> None:
-    study_id = product_id(session, "EXTERIOR_STUDY")
+    study_id = product_id(session, "EXTERIOR_TABLE_3D")
     study = structure(client, admin_headers, study_id)
     transport = op_of_type(study, "TRANSPORTATION")
     packaging = op_of_type(study, "PACKAGING")
@@ -663,7 +663,7 @@ def test_component_cycle_is_refused(
 
 
 def test_operation_field_rules(client: TestClient, admin_headers: dict[str, str], session: Session) -> None:
-    pid = product_id(session, "EXTERIOR_STUDY")
+    pid = product_id(session, "EXTERIOR_TABLE_3D")
     before = snapshot(session)
     bad = {"name": "x", "operation_type": "ASSEMBLY", "duration_source": "TRANSPORT_RATE"}
     response = post(client, admin_headers, f"/products/{pid}/operations", bad)

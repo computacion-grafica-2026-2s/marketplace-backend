@@ -24,12 +24,8 @@ SELLABLE = {
     "INTERIOR_STUDY",
     "INTERIOR_COMPACT",
     "INTERIOR_WIDE",
-    "EXTERIOR_STUDY",
-    "EXTERIOR_PERGOLA",
-    "EXTERIOR_GAZEBO",
-    "MUSIC_BOX_SMALL",
-    "MUSIC_BOX",
-    "MUSIC_BOX_LARGE",
+    "EXTERIOR_TABLE_3D",
+    "MUSIC_BOX_3D",
     "DRONE_CHASSIS",
     "DRONE_CHASSIS_LIGHT",
     "DRONE_CHASSIS_HEAVY",
@@ -106,17 +102,52 @@ def test_list_returns_exactly_the_sellable_products(client: TestClient, auth: di
 def test_inactive_products_are_hidden_and_restored(
     client: TestClient, auth: dict[str, str], db: Session
 ) -> None:
-    product = db.scalars(select(Product).where(Product.code == "MUSIC_BOX")).one()
+    product = db.scalars(select(Product).where(Product.code == "MUSIC_BOX_3D")).one()
     product.is_active = False
     db.commit()
     try:
         codes = {p["code"] for p in client.get(PRODUCTS, headers=auth).json()}
-        assert codes == SELLABLE - {"MUSIC_BOX"}
+        assert codes == SELLABLE - {"MUSIC_BOX_3D"}
         assert client.get(f"{PRODUCTS}/{product.id}", headers=auth).status_code == 404
     finally:
         product.is_active = True
         db.commit()
     assert len(client.get(PRODUCTS, headers=auth).json()) == len(SELLABLE)
+
+
+def test_retired_products_are_hidden_from_the_public_endpoints(
+    client: TestClient, auth: dict[str, str], db: Session
+) -> None:
+    """A database seeded before the 3D catalog still has the old products: the seed hides them, twice."""
+    legacy = [
+        Product(
+            code=code,
+            name=f"Legacy {code}",
+            category="CAJA_MUSICAL" if "MUSIC" in code else "MUEBLE_EXTERIOR",
+            product_type="SELLABLE",
+            inventor_template_id="music-box",
+            is_active=True,
+        )
+        for code in seed.RETIRED_PRODUCT_CODES
+    ]
+    db.add_all(legacy)
+    db.commit()
+    try:
+        before = {p["code"] for p in client.get(PRODUCTS, headers=auth).json()}
+        assert set(seed.RETIRED_PRODUCT_CODES) <= before  # the old products are listed until the seed runs
+        for _ in range(2):
+            seed.seed_reference_data(db)
+            db.commit()
+            body = client.get(PRODUCTS, headers=auth).json()
+            assert {p["code"] for p in body} == SELLABLE
+        for product in legacy:
+            db.refresh(product)
+            assert product.is_active is False
+            assert client.get(f"{PRODUCTS}/{product.id}", headers=auth).status_code == 404
+    finally:
+        for product in legacy:
+            db.delete(product)
+        db.commit()
 
 
 def test_get_product(client: TestClient, auth: dict[str, str], db: Session) -> None:

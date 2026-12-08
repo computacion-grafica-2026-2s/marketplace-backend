@@ -9,7 +9,7 @@ illustrative and must be replaced by the business before any real use.
 
 Sample master data (development and test only, also PLACEHOLDER): materials with stock and lead times,
 prices, the table and chair production operations of docs/phase1/02-bom-operations-dag.md, a procedure
-(operations, dependencies and material formulas) for each of the other 11 sellable products, a transport rate
+(operations, dependencies and material formulas) for each of the other 7 sellable products, a transport rate
 for CO and pricing parameters. Stock,
 prices, rates and parameters are created when missing and never overwritten (they belong to the admin
 once they exist). Operations and their links follow the seed values like the catalog does.
@@ -211,223 +211,104 @@ CATALOG: list[ProductSpec] = [
         ],
     ),
     # ---------------- Categoría: Mueble exterior ----------------
+    # One product per template (CONTRATO_CATALOGO_3D.md section 4): the customer options are ENUM parameters.
+    # The option values are strings and exactly those of the 3D catalog manifest.
     ProductSpec(
-        code="EXTERIOR_STUDY",
-        name="Estudio de jardín",
-        description=f"Estudio de jardín estándar. {PLACEHOLDER_NOTE}",
+        code="EXTERIOR_TABLE_3D",
+        name="Mesa con bancas y sombrilla",
+        description=(
+            "Mesa de exterior con bancas y, opcionalmente, sombrilla. Se elige la forma de la mesa, "
+            f"la capacidad, el estado de la sombrilla y el acabado. {PLACEHOLDER_NOTE}"
+        ),
         product_type="SELLABLE",
         category="MUEBLE_EXTERIOR",
         template_id="exterior-study",
         parameters=[
             ParamSpec(
-                "wall_length",
-                "Largo de pared",
-                "NUMBER",
-                "Wall_Length",
-                default_value=3000,
-                min_value=_d("2000"),
-                max_value=_d("6000"),
-                step_value=_d("50"),
-                unit="mm",
-            ),
-            ParamSpec(
-                "roof_style",
-                "Estilo de techo",
+                "forma",
+                "Forma de la mesa",
                 "ENUM",
-                "Roof_Style",
-                default_value="flat",
+                "Forma",
+                default_value="rectangular",
                 options=[
-                    {"value": "flat", "label": "Plano"},
-                    {"value": "pitched", "label": "Inclinado"},
+                    {"value": "rectangular", "label": "Rectangular"},
+                    {"value": "hexagonal", "label": "Hexagonal"},
                 ],
             ),
-        ],
-    ),
-    ProductSpec(
-        code="EXTERIOR_PERGOLA",
-        name="Pérgola",
-        description=f"Pérgola de jardín. {PLACEHOLDER_NOTE}",
-        product_type="SELLABLE",
-        category="MUEBLE_EXTERIOR",
-        template_id="exterior-study",
-        parameters=[
             ParamSpec(
-                "wall_length",
-                "Largo de pared",
-                "NUMBER",
-                "Wall_Length",
-                default_value=4000,
-                min_value=_d("2000"),
-                max_value=_d("6000"),
-                step_value=_d("50"),
-                unit="mm",
-            ),
-            ParamSpec(
-                "roof_style",
-                "Estilo de techo",
+                "capacidad",
+                "Capacidad",
                 "ENUM",
-                "Roof_Style",
-                default_value="pitched",
+                "Capacidad",
+                default_value="6",
                 options=[
-                    {"value": "flat", "label": "Plano"},
-                    {"value": "pitched", "label": "Inclinado"},
+                    {"value": "4", "label": "4 personas"},
+                    {"value": "6", "label": "6 personas"},
+                    {"value": "8", "label": "8 personas"},
                 ],
             ),
-        ],
-    ),
-    ProductSpec(
-        code="EXTERIOR_GAZEBO",
-        name="Glorieta",
-        description=f"Glorieta de jardín. {PLACEHOLDER_NOTE}",
-        product_type="SELLABLE",
-        category="MUEBLE_EXTERIOR",
-        template_id="exterior-study",
-        parameters=[
             ParamSpec(
-                "wall_length",
-                "Largo de pared",
-                "NUMBER",
-                "Wall_Length",
-                default_value=5000,
-                min_value=_d("2000"),
-                max_value=_d("6000"),
-                step_value=_d("50"),
-                unit="mm",
+                "sombrilla",
+                "Sombrilla",
+                "ENUM",
+                "Sombrilla",
+                default_value="abierta",
+                options=[
+                    {"value": "ninguna", "label": "Sin sombrilla"},
+                    {"value": "abierta", "label": "Sombrilla abierta"},
+                    {"value": "cerrada", "label": "Sombrilla cerrada"},
+                ],
             ),
             ParamSpec(
-                "roof_style",
-                "Estilo de techo",
+                "acabado",
+                "Acabado",
                 "ENUM",
-                "Roof_Style",
-                default_value="pitched",
+                "Acabado",
+                default_value="madera",
                 options=[
-                    {"value": "flat", "label": "Plano"},
-                    {"value": "pitched", "label": "Inclinado"},
+                    {"value": "madera", "label": "Madera"},
+                    {"value": "acero", "label": "Acero"},
                 ],
             ),
         ],
     ),
     # ---------------- Categoría: Caja musical ----------------
     ProductSpec(
-        code="MUSIC_BOX_SMALL",
-        name="Caja musical pequeña",
-        description=f"Caja musical de madera, tamaño pequeño. {PLACEHOLDER_NOTE}",
+        code="MUSIC_BOX_3D",
+        name="Caja musical",
+        description=(
+            "Caja musical de madera con mecanismo de cuerda. Se elige el diseño de la tapa "
+            f"y el tamaño de la caja. {PLACEHOLDER_NOTE}"
+        ),
         product_type="SELLABLE",
         category="CAJA_MUSICAL",
         template_id="music-box",
         parameters=[
             ParamSpec(
-                "box_width",
-                "Ancho de la caja",
-                "NUMBER",
-                "Box_Width",
-                default_value=90,
-                min_value=_d("80"),
-                max_value=_d("200"),
-                step_value=_d("5"),
-                unit="mm",
-            ),
-            ParamSpec(
-                "tune",
-                "Melodía",
+                "diseno",
+                "Diseño",
                 "ENUM",
-                "Tune",
-                default_value="waltz",
+                "Diseno",
+                default_value="abanico",
                 options=[
-                    {"value": "waltz", "label": "Vals"},
-                    {"value": "lullaby", "label": "Canción de cuna"},
-                    {"value": "march", "label": "Marcha"},
+                    {"value": "abanico", "label": "Abanico"},
+                    {"value": "floral", "label": "Floral"},
+                    {"value": "llamas", "label": "Llamas"},
+                    {"value": "mandala", "label": "Mandala"},
+                    {"value": "rombos", "label": "Rombos"},
                 ],
             ),
             ParamSpec(
-                "engraving",
-                "Grabado",
-                "BOOLEAN",
-                "Has_Engraving",
-                default_value=False,
-                is_required=False,
-            ),
-        ],
-    ),
-    ProductSpec(
-        code="MUSIC_BOX",
-        name="Caja musical clásica",
-        description=f"Caja musical de madera, tamaño mediano. {PLACEHOLDER_NOTE}",
-        product_type="SELLABLE",
-        category="CAJA_MUSICAL",
-        template_id="music-box",
-        parameters=[
-            ParamSpec(
-                "box_width",
-                "Ancho de la caja",
-                "NUMBER",
-                "Box_Width",
-                default_value=120,
-                min_value=_d("80"),
-                max_value=_d("200"),
-                step_value=_d("5"),
-                unit="mm",
-            ),
-            ParamSpec(
-                "tune",
-                "Melodía",
+                "tamano",
+                "Tamaño",
                 "ENUM",
-                "Tune",
-                default_value="waltz",
+                "Tamano",
+                default_value="mediano",
                 options=[
-                    {"value": "waltz", "label": "Vals"},
-                    {"value": "lullaby", "label": "Canción de cuna"},
-                    {"value": "march", "label": "Marcha"},
+                    {"value": "pequeno", "label": "Pequeña (110 x 80 x 65 mm)"},
+                    {"value": "mediano", "label": "Mediana (150 x 110 x 85 mm)"},
+                    {"value": "grande", "label": "Grande (200 x 140 x 105 mm)"},
                 ],
-            ),
-            ParamSpec(
-                "engraving",
-                "Grabado",
-                "BOOLEAN",
-                "Has_Engraving",
-                default_value=False,
-                is_required=False,
-            ),
-        ],
-    ),
-    ProductSpec(
-        code="MUSIC_BOX_LARGE",
-        name="Caja musical grande",
-        description=f"Caja musical de madera, tamaño grande. {PLACEHOLDER_NOTE}",
-        product_type="SELLABLE",
-        category="CAJA_MUSICAL",
-        template_id="music-box",
-        parameters=[
-            ParamSpec(
-                "box_width",
-                "Ancho de la caja",
-                "NUMBER",
-                "Box_Width",
-                default_value=180,
-                min_value=_d("80"),
-                max_value=_d("200"),
-                step_value=_d("5"),
-                unit="mm",
-            ),
-            ParamSpec(
-                "tune",
-                "Melodía",
-                "ENUM",
-                "Tune",
-                default_value="march",
-                options=[
-                    {"value": "waltz", "label": "Vals"},
-                    {"value": "lullaby", "label": "Canción de cuna"},
-                    {"value": "march", "label": "Marcha"},
-                ],
-            ),
-            ParamSpec(
-                "engraving",
-                "Grabado",
-                "BOOLEAN",
-                "Has_Engraving",
-                default_value=True,
-                is_required=False,
             ),
         ],
     ),
@@ -564,6 +445,18 @@ CATALOG: list[ProductSpec] = [
 ]
 
 
+# Products replaced by the 3D catalog products. They are kept (quotations may reference them) but hidden from
+# the public endpoints: is_active=false. Their parameters and operations stay as they are.
+RETIRED_PRODUCT_CODES: tuple[str, ...] = (
+    "EXTERIOR_STUDY",
+    "EXTERIOR_PERGOLA",
+    "EXTERIOR_GAZEBO",
+    "MUSIC_BOX_SMALL",
+    "MUSIC_BOX",
+    "MUSIC_BOX_LARGE",
+)
+
+
 def _upsert_product(session: Session, spec: ProductSpec) -> Product:
     product = session.scalar(select(Product).where(Product.code == spec.code))
     if product is None:
@@ -626,6 +519,14 @@ def seed_reference_data(session: Session) -> None:
             _upsert_parameter(session, product, order * 10, param)
         for comp in spec.components:
             _upsert_component(session, product, by_code[comp.component_code], comp)
+    retire_products(session)
+    session.flush()
+
+
+def retire_products(session: Session) -> None:
+    """Marks the retired products inactive. Idempotent, never deletes, ignores codes that do not exist."""
+    for product in session.scalars(select(Product).where(Product.code.in_(RETIRED_PRODUCT_CODES))):
+        product.is_active = False
     session.flush()
 
 
@@ -714,7 +615,7 @@ DEPENDENCIES: list[tuple[str, str, str]] = [
     ("INTERIOR_STUDY", "F1 Final assembly", "F2 Packaging"),
     ("INTERIOR_STUDY", "F2 Packaging", "F3 Transportation"),
 ]
-# Names of the generic chain that earlier seed versions created for the 11 products below.
+# Names of the generic chain that earlier seed versions created for the 7 products below.
 LEGACY_OPERATION_NAMES = ("Assembly (PLACEHOLDER)", "Packaging (PLACEHOLDER)", "Transportation (PLACEHOLDER)")
 
 
@@ -738,7 +639,7 @@ def _shipping(code: str, *, packaging_days: str = "1") -> list[OperationSpec]:
     ]
 
 
-# Procedures of the other 11 sellable products, by category (PLACEHOLDER durations and formulas, to be
+# Procedures of the other 7 sellable products, by category (PLACEHOLDER durations and formulas, to be
 # replaced by the business). Each one is a DAG that ends in exactly one TRANSPORTATION after PACKAGING
 # (rule V5). Material formulas read the product parameters, so a larger configuration needs more material
 # and, when stock runs short, adds a procurement step: that is how the configuration changes the time.
@@ -782,114 +683,111 @@ for _code, _cut_days, _board_factor in (
         ],
     )
 
-# ---- Mueble exterior: the structure and the roof are made in parallel, then assembled and anchored.
-for _code, _timber_factor, _cut_days, _assembly_days, _anchors in (
-    ("EXTERIOR_STUDY", "0.008", "2", "2", "8"),
-    ("EXTERIOR_PERGOLA", "0.006", "2", "2", "6"),
-    ("EXTERIOR_GAZEBO", "0.010", "3", "3", "8"),
-):
-    _procedure(
-        _code,
-        [
-            OperationSpec(
-                _code,
-                "Corte de vigas y postes",
-                "FABRICATION",
-                _d(_cut_days),
-                materials=(("TREATED_TIMBER", f"p.wall_length * {_timber_factor}"),),
-                sequence_hint=10,
-            ),
-            OperationSpec(
-                _code,
-                "Tratamiento para intemperie",
-                "FABRICATION",
-                _d("2"),
-                materials=(("VARNISH", "p.wall_length * 0.001"),),
-                sequence_hint=20,
-            ),
-            OperationSpec(
-                _code,
-                "Fabricación del techo",
-                "FABRICATION",
-                _d("2"),
-                materials=(("ROOF_PANEL", "p.wall_length * 0.0025"),),
-                sequence_hint=30,
-            ),
-            OperationSpec(
-                _code,
-                "Ensamble y anclaje",
-                "ASSEMBLY",
-                _d(_assembly_days),
-                materials=(("ANCHOR", _anchors), ("FASTENERS", "60")),
-                sequence_hint=40,
-            ),
-            *_shipping(_code, packaging_days="1"),
-        ],
-        [
-            ("Corte de vigas y postes", "Tratamiento para intemperie"),
-            ("Tratamiento para intemperie", "Ensamble y anclaje"),
-            ("Fabricación del techo", "Ensamble y anclaje"),
-            ("Ensamble y anclaje", "Empaque"),
-            ("Empaque", "Transporte"),
-        ],
-    )
+# ---- Mueble exterior: the structure and the umbrella are made in parallel, then assembled and anchored.
+# The quantities are constants: the formula engine only receives NUMBER, INTEGER and BOOLEAN values, so the
+# ENUM parameters (forma, capacidad, sombrilla, acabado) cannot change quantities or steps yet.
+_EXTERIOR = "EXTERIOR_TABLE_3D"
+_procedure(
+    _EXTERIOR,
+    [
+        OperationSpec(
+            _EXTERIOR,
+            "Corte de vigas y tableros",
+            "FABRICATION",
+            _d("2"),
+            materials=(("TREATED_TIMBER", "24"),),
+            sequence_hint=10,
+        ),
+        OperationSpec(
+            _EXTERIOR,
+            "Tratamiento para intemperie",
+            "FABRICATION",
+            _d("2"),
+            materials=(("VARNISH", "1.5"),),
+            sequence_hint=20,
+        ),
+        OperationSpec(
+            _EXTERIOR,
+            "Fabricación de la sombrilla",
+            "FABRICATION",
+            _d("2"),
+            materials=(("ROOF_PANEL", "4"),),
+            sequence_hint=30,
+        ),
+        OperationSpec(
+            _EXTERIOR,
+            "Ensamble y anclaje",
+            "ASSEMBLY",
+            _d("2"),
+            materials=(("ANCHOR", "4"), ("FASTENERS", "80")),
+            sequence_hint=40,
+        ),
+        *_shipping(_EXTERIOR),
+    ],
+    [
+        ("Corte de vigas y tableros", "Tratamiento para intemperie"),
+        ("Tratamiento para intemperie", "Ensamble y anclaje"),
+        ("Fabricación de la sombrilla", "Ensamble y anclaje"),
+        ("Ensamble y anclaje", "Empaque"),
+        ("Empaque", "Transporte"),
+    ],
+)
 
-# ---- Caja musical: the box and the mechanism are prepared in parallel; engraving only when chosen.
-for _code in ("MUSIC_BOX_SMALL", "MUSIC_BOX", "MUSIC_BOX_LARGE"):
-    _procedure(
-        _code,
-        [
-            OperationSpec(
-                _code,
-                "Corte y fresado de la caja",
-                "FABRICATION",
-                _d("1"),
-                materials=(("FINE_WOOD", "p.box_width * 0.01"),),
-                sequence_hint=10,
-            ),
-            OperationSpec(
-                _code,
-                "Grabado láser",
-                "FABRICATION",
-                _d("1"),
-                condition_expr="p.engraving",
-                sequence_hint=20,
-            ),
-            OperationSpec(
-                _code,
-                "Lacado",
-                "FABRICATION",
-                _d("1"),
-                materials=(("VARNISH", "0.05"),),
-                sequence_hint=30,
-            ),
-            OperationSpec(
-                _code,
-                "Afinación del mecanismo",
-                "FABRICATION",
-                _d("1"),
-                materials=(("MUSIC_MECHANISM", "1"),),
-                sequence_hint=40,
-            ),
-            OperationSpec(
-                _code,
-                "Montaje del mecanismo",
-                "ASSEMBLY",
-                _d("1"),
-                materials=(("FASTENERS", "4"),),
-                sequence_hint=50,
-            ),
-            *_shipping(_code),
-        ],
-        [
-            ("Corte y fresado de la caja", "Grabado láser"),
-            ("Grabado láser", "Lacado"),
-            ("Lacado", "Montaje del mecanismo"),
-            ("Afinación del mecanismo", "Montaje del mecanismo"),
-            ("Montaje del mecanismo", "Empaque"),
-            ("Empaque", "Transporte"),
-        ],
-    )
+# ---- Caja musical: the box and the mechanism are prepared in parallel. Same constant-formula limit.
+_MUSIC_BOX = "MUSIC_BOX_3D"
+_procedure(
+    _MUSIC_BOX,
+    [
+        OperationSpec(
+            _MUSIC_BOX,
+            "Corte y fresado de la caja",
+            "FABRICATION",
+            _d("1"),
+            materials=(("FINE_WOOD", "1.2"),),
+            sequence_hint=10,
+        ),
+        OperationSpec(
+            _MUSIC_BOX,
+            "Grabado láser del diseño",
+            "FABRICATION",
+            _d("1"),
+            sequence_hint=20,
+        ),
+        OperationSpec(
+            _MUSIC_BOX,
+            "Lacado",
+            "FABRICATION",
+            _d("1"),
+            materials=(("VARNISH", "0.05"),),
+            sequence_hint=30,
+        ),
+        OperationSpec(
+            _MUSIC_BOX,
+            "Afinación del mecanismo",
+            "FABRICATION",
+            _d("1"),
+            materials=(("MUSIC_MECHANISM", "1"),),
+            sequence_hint=40,
+        ),
+        OperationSpec(
+            _MUSIC_BOX,
+            "Montaje del mecanismo",
+            "ASSEMBLY",
+            _d("1"),
+            materials=(("FASTENERS", "4"),),
+            sequence_hint=50,
+        ),
+        *_shipping(_MUSIC_BOX),
+    ],
+    [
+        ("Corte y fresado de la caja", "Grabado láser del diseño"),
+        ("Grabado láser del diseño", "Lacado"),
+        ("Lacado", "Montaje del mecanismo"),
+        ("Afinación del mecanismo", "Montaje del mecanismo"),
+        ("Montaje del mecanismo", "Empaque"),
+        ("Empaque", "Transporte"),
+    ],
+)
 
 # ---- Chasis dron: CNC cut, reinforcement of long arms, assembly, balance check for 6 or more arms.
 for _code, _cut_days in (("DRONE_CHASSIS", "1"), ("DRONE_CHASSIS_LIGHT", "1"), ("DRONE_CHASSIS_HEAVY", "2")):
@@ -1066,7 +964,7 @@ def _seed_rates_and_parameters(session: Session, author: User) -> None:
 
 
 def _remove_legacy_operations(session: Session, products: dict[str, Product]) -> None:
-    """Deletes the generic chain earlier seeds gave the 11 products (their procedures replace it).
+    """Deletes the generic chain earlier seeds gave the 7 products (their procedures replace it).
 
     Left in place, those operations would add a second terminal to every product (rule V5). Deleting an
     operation cascades to its dependencies and material links. Quotations keep their own snapshot, so
