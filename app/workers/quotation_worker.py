@@ -4,8 +4,9 @@ Run it with ``python -m app.workers.quotation_worker`` (one or more processes; `
 LOCKED`` keeps them from claiming the same job).
 
 Job types: ``CALCULATE_QUOTATION``, ``EXPIRE_QUOTATIONS`` (periodic) and ``CLEANUP_TEMP_PDF`` (deletes a
-temporary PDF, or sweeps orphans for ``{"sweep": true}``, see ``app/modules/cad/cleanup.py``). More handlers
-are added with ``QuotationWorker.register``.
+temporary PDF, or sweeps orphans for ``{"sweep": true}``, see ``app/modules/cad/cleanup.py``) and
+``GENERATE_CAD_PDF`` jobs of the BACKEND worker (PDF from the 3D catalog,
+``app/modules/cad/catalog_flow.py``). More handlers are added with ``QuotationWorker.register``.
 
 Each loop iteration: enqueue the periodic expiry job when its 5-minute bucket is new (the key
 ``expire:{bucket}`` makes a double enqueue harmless) and the hourly orphan sweep (key
@@ -43,17 +44,21 @@ from app.core.clock import Clock, utc_now
 from app.core.config import Settings, load_settings_or_exit
 from app.core.database import get_session_factory
 from app.core.logging import configure_logging
+from app.infrastructure.catalog import build_catalog_service
+from app.infrastructure.catalog.service import CatalogService
 from app.infrastructure.job_queue import queue as job_queue
 from app.infrastructure.job_queue.policy import (
     CALCULATE_QUOTATION,
     CLEANUP_TEMP_PDF,
     EXPIRE_QUOTATIONS,
+    GENERATE_CAD_PDF,
     WORKER_BACKEND,
     WORKER_CAD,
     JitterSource,
 )
 from app.infrastructure.job_queue.queue import ClaimedJob, FinalHook, NonRetryableJobError
 from app.infrastructure.persistence import registry  # noqa: F401  (registers every table for foreign keys)
+from app.modules.cad import catalog_flow
 from app.modules.cad import cleanup as cad_cleanup
 from app.modules.cad import service as cad_service
 from app.modules.orders import tokens as order_tokens
@@ -84,6 +89,7 @@ class QuotationWorker:
         worker_id: str | None = None,
         clock: Clock = utc_now,
         jitter: JitterSource = random.random,
+        catalog: CatalogService | None = None,
     ) -> None:
         self.factory = factory
         self.settings = settings
@@ -94,7 +100,9 @@ class QuotationWorker:
         self._last_bucket: int | None = None
         self._last_sweep_bucket: int | None = None
         self._last_recovery: datetime | None = None
-        context = WorkflowContext(factory, settings, clock)
+        # Built from the settings unless a test passes one. None when CATALOG_ENABLED is false.
+        catalog = catalog or build_catalog_service(settings, clock)
+        context = WorkflowContext(factory, settings, clock, catalog)
         self.register(
             CALCULATE_QUOTATION,
             lambda job: calculation.calculate_quotation(context, job),
@@ -108,6 +116,12 @@ class QuotationWorker:
         )
         self.register(CLEANUP_TEMP_PDF, lambda job: cad_cleanup.cleanup_temp_pdf(context, job))
         self._cad_dead_hook = cad_service.fail_after_dead_job(context)
+        # GENERATE_CAD_PDF jobs for the BACKEND worker are the catalog ones (the CAD worker claims its own).
+        self.register(
+            GENERATE_CAD_PDF,
+            lambda job: catalog_flow.resolve_catalog_pdf(context, catalog, job),
+            on_final=self._cad_dead_hook,
+        )
 
     # ------------------------------------------------------------------ registration
 

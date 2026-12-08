@@ -407,9 +407,39 @@ def _after_race(ctx: WorkflowContext, job_id: uuid.UUID, incoming: _Incoming) ->
     raise CadJobNotClaimedError()
 
 
-def _run_number(idempotency_key: str) -> int:
+def run_number(idempotency_key: str) -> int:
     match = _RUN_PATTERN.search(idempotency_key)
     return int(match.group(1)) if match else 1
+
+
+def enqueue_quotation_email(
+    session: Session,
+    ctx: WorkflowContext,
+    quotation_id: uuid.UUID,
+    ref: str,
+    digest: str,
+    retention_until: datetime,
+    run: int,
+    now: datetime,
+) -> None:
+    """Queue ``SEND_QUOTATION_EMAIL`` for a stored PDF. Shared by the worker path and the catalog path."""
+    email_payload = {
+        "contract_version": ctx.settings.CAD_CONTRACT_VERSION,
+        "quotation_id": str(quotation_id),
+        "temp_pdf_ref": ref,
+        "pdf_sha256": digest,
+        "pdf_retention_until": retention_until.isoformat(),
+    }
+    contract.validate_send_quotation_email_job(email_payload)
+    job_queue.enqueue(
+        session,
+        job_type=SEND_QUOTATION_EMAIL,
+        worker_type=WORKER_BACKEND,
+        idempotency_key=f"email:{quotation_id}:{run}",
+        payload=email_payload,
+        quotation_id=quotation_id,
+        now=now,
+    )
 
 
 def _apply_success(ctx: WorkflowContext, job_id: uuid.UUID, ref: str, digest: str, size: int) -> _Applied:
@@ -434,22 +464,8 @@ def _apply_success(ctx: WorkflowContext, job_id: uuid.UUID, ref: str, digest: st
             "pdf_retention_until": retention_until.isoformat(),
         }
         sm.transition(quotation, sm.SENDING_EMAIL)
-        email_payload = {
-            "contract_version": ctx.settings.CAD_CONTRACT_VERSION,
-            "quotation_id": str(quotation.id),
-            "temp_pdf_ref": ref,
-            "pdf_sha256": digest,
-            "pdf_retention_until": retention_until.isoformat(),
-        }
-        contract.validate_send_quotation_email_job(email_payload)
-        job_queue.enqueue(
-            session,
-            job_type=SEND_QUOTATION_EMAIL,
-            worker_type=WORKER_BACKEND,
-            idempotency_key=f"email:{quotation.id}:{_run_number(job.idempotency_key)}",
-            payload=email_payload,
-            quotation_id=quotation.id,
-            now=now,
+        enqueue_quotation_email(
+            session, ctx, quotation.id, ref, digest, retention_until, run_number(job.idempotency_key), now
         )
     return _Applied.ACCEPTED
 

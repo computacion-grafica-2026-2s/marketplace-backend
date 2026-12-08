@@ -8,6 +8,9 @@ Order of events (docs/phase1/03-quotations-orders-jobs.md, "Transaction boundari
    writes the ``quotation_materials`` rows, every snapshot, the stage durations, the estimate, the
    delivery date and the total price, moves the status to ``GENERATING_CAD`` and enqueues
    ``GENERATE_CAD_PDF``. Everything commits together, or nothing does.
+   With the 3D catalog on and models of the product's template in the manifest, the job is a
+   catalog job for the backend worker (``_catalog_model``, app/modules/cad/catalog_flow.py), or the
+   quotation fails with ``MODEL_NOT_FOUND`` when the combination is missing.
 3. The snapshot guard trigger forbids edits once the status is ``GENERATING_CAD``, so snapshot
    columns are written only in step 2, in the same UPDATE as the status change, and never later.
 
@@ -36,8 +39,9 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.config import WEEKDAY_CODES
+from app.infrastructure.catalog.manifest import ModelEntry
 from app.infrastructure.job_queue import queue as job_queue
-from app.infrastructure.job_queue.policy import GENERATE_CAD_PDF, WORKER_CAD
+from app.infrastructure.job_queue.policy import GENERATE_CAD_PDF, WORKER_BACKEND, WORKER_CAD
 from app.infrastructure.job_queue.queue import ClaimedJob, NonRetryableJobError
 from app.modules.configuration import domain as configuration_domain
 from app.modules.configuration import service as configuration_service
@@ -70,6 +74,8 @@ FALLBACK_KEYS = {
 }
 QUANTITY_STEP = Decimal("0.0001")
 CAD_OUTPUT_FORMAT = "PDF"
+# Marks the payload of a GENERATE_CAD_PDF job that the backend resolves from the 3D catalog.
+SOURCE_CATALOG = "catalog"
 
 # failure_reason codes (safe, stable)
 REASON_INVALID_FORMULA = "INVALID_FORMULA"
@@ -77,6 +83,7 @@ REASON_INVALID_STRUCTURE = "INVALID_PRODUCT_STRUCTURE"
 REASON_PLANNING_DATA = "PLANNING_DATA_INVALID"
 REASON_CAD_MAPPING = "CAD_MAPPING_INVALID"
 REASON_ESTIMATE_UNAVAILABLE = "ESTIMATE_UNAVAILABLE"
+REASON_MODEL_NOT_FOUND = "MODEL_NOT_FOUND"  # the catalog has the template but not this combination
 REASON_CALCULATION_FAILED = "CALCULATION_FAILED"  # transient errors that exhausted their retries
 
 OUTCOME_CALCULATED = "CALCULATED"
@@ -124,6 +131,8 @@ def calculate_quotation(ctx: WorkflowContext, job: ClaimedJob) -> dict[str, Any]
 
     if not _start(ctx, quotation_id):
         return {"outcome": OUTCOME_SKIPPED}
+    if ctx.catalog is not None:
+        ctx.catalog.manifest()  # warm the cache outside the transaction; a bucket outage is retried
     try:
         with ctx.factory() as session, session.begin():
             session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
@@ -259,6 +268,7 @@ def _calculate_and_write(
     cad_parts = configuration_domain.map_to_cad_parts(
         configuration_service.template_info(product), definitions, normalized
     )
+    catalog_entry = _catalog_model(ctx, template_id=product.inventor_template_id, normalized=normalized)
     material_rows, price = _price(session, quotation, plan, transport, now)
 
     assert plan.schedule.total_days is not None and plan.delivery_date is not None
@@ -283,14 +293,31 @@ def _calculate_and_write(
 
     cad_key = f"cad:{quotation.id}:{run}"
     cad_job_id = uuid.uuid4()
+    if catalog_entry is None:
+        cad_worker_type = WORKER_CAD
+        cad_payload = build_cad_payload(
+            ctx.settings.CAD_CONTRACT_VERSION, cad_job_id, quotation.id, cad_key, cad_parts
+        )
+    else:
+        # The PDF comes from the 3D catalog: the job is for the backend worker, never for the CAD worker.
+        cad_worker_type = WORKER_BACKEND
+        cad_payload = catalog_job_payload(
+            ctx.settings.CAD_CONTRACT_VERSION,
+            cad_job_id,
+            quotation.id,
+            cad_key,
+            catalog_version=catalog_entry[0],
+            key=catalog_entry[1].key,
+            path=catalog_entry[1].pdf.path,
+            size_bytes=catalog_entry[1].pdf.size_bytes,
+            sha256=catalog_entry[1].pdf.sha256,
+        )
     enqueued = job_queue.enqueue(
         session,
         job_type=GENERATE_CAD_PDF,
-        worker_type=WORKER_CAD,
+        worker_type=cad_worker_type,
         idempotency_key=cad_key,
-        payload=build_cad_payload(
-            ctx.settings.CAD_CONTRACT_VERSION, cad_job_id, quotation.id, cad_key, cad_parts
-        ),
+        payload=cad_payload,
         quotation_id=quotation.id,
         job_id=cad_job_id,
         now=now,
@@ -301,6 +328,54 @@ def _calculate_and_write(
         "total_price": format(price.total, "f"),
         "pricing_configured": price.pricing_configured,
     }
+
+
+def catalog_job_payload(
+    contract_version: str,
+    job_id: uuid.UUID,
+    quotation_id: uuid.UUID,
+    idempotency_key: str,
+    *,
+    catalog_version: str,
+    key: str,
+    path: str,
+    size_bytes: int,
+    sha256: str,
+) -> dict[str, Any]:
+    """Payload of the catalog job. It is NOT a ``cad-job`` document: a CAD worker would refuse it."""
+    return {
+        "contract_version": contract_version,
+        "job_id": str(job_id),
+        "quotation_id": str(quotation_id),
+        "idempotency_key": idempotency_key,
+        "source": SOURCE_CATALOG,
+        "catalog": {
+            "version": catalog_version,
+            "key": key,
+            "pdf": {"path": path, "size_bytes": size_bytes, "sha256": sha256},
+        },
+    }
+
+
+def _catalog_model(
+    ctx: WorkflowContext, *, template_id: str | None, normalized: configuration_domain.NormalizedConfiguration
+) -> tuple[str, ModelEntry] | None:
+    """Catalog model (manifest version, entry) for the configuration, or ``None`` for the CAD worker flow.
+
+    ``None`` when the catalog is off or its manifest holds no model of this template (products without
+    models, such as interior and drones, keep the CAD worker). Raises ``CalculationDataError`` with
+    ``MODEL_NOT_FOUND`` when the template has models but not this combination. The manifest is cached and was
+    warmed before the transaction, so this normally does no I/O.
+    """
+    if ctx.catalog is None or not template_id:
+        return None
+    manifest = ctx.catalog.manifest()
+    if not manifest.has_template(template_id):
+        return None
+    entry = manifest.find(template_id, configuration_domain.catalog_parameters(normalized))
+    if entry is None:
+        raise CalculationDataError(REASON_MODEL_NOT_FOUND, "the catalog has no model for this combination")
+    return manifest.version, entry
 
 
 def build_cad_payload(

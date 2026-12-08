@@ -201,6 +201,18 @@ def configuration_to_json(normalized: Mapping[str, NormalizedValue]) -> dict[str
     return {name: value_to_json(normalized[name]) for name in sorted(normalized)}
 
 
+def catalog_parameters(normalized: Mapping[str, NormalizedValue]) -> dict[str, str]:
+    """The configuration as the 3D catalog manifest spells it: every value a string.
+
+    ENUM values stay as they are, numbers are canonical decimal strings (``"1200"``), booleans are
+    ``"true"`` and ``"false"``. Used for the exact lookup by ``(template_id, parameters)``.
+    """
+    result: dict[str, str] = {}
+    for name, value in configuration_to_json(normalized).items():
+        result[name] = ("true" if value else "false") if isinstance(value, bool) else value
+    return result
+
+
 def configuration_from_json(
     data: Mapping[str, Any], definitions: Sequence[ParameterDefinition]
 ) -> NormalizedConfiguration:
