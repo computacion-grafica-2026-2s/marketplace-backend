@@ -224,3 +224,65 @@ def test_starting_the_app_without_database_url_fails_with_a_clear_message(
     assert result.returncode == 1
     assert "DATABASE_URL: is required but not set" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+S3_ENV = {
+    "S3_ENDPOINT": "https://storage.example.invalid",
+    "S3_BUCKET": "bucket-name",
+    "S3_ACCESS_KEY_ID": "AKIAEXAMPLEONLY",
+    "S3_SECRET_ACCESS_KEY": "secret-example-only",
+    "S3_REGION": "us-east-1",
+}
+
+
+def test_the_catalog_is_off_by_default_and_needs_no_s3_values(settings: Settings) -> None:
+    assert settings.CATALOG_ENABLED is False
+    assert settings.S3_BUCKET is None and settings.S3_SECRET_ACCESS_KEY is None
+    assert settings.CATALOG_MANIFEST_TTL_SECONDS == 60
+    assert settings.CATALOG_URL_TTL_SECONDS == 900
+
+
+def test_empty_s3_values_count_as_not_set(monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]) -> None:
+    for name in S3_ENV:
+        monkeypatch.setenv(name, "")
+    assert Settings(_env_file=None).S3_BUCKET is None
+    monkeypatch.setenv("CATALOG_ENABLED", "true")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_an_enabled_catalog_with_every_s3_value_loads_and_hides_the_secrets(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]
+) -> None:
+    monkeypatch.setenv("CATALOG_ENABLED", "true")
+    for name, value in S3_ENV.items():
+        monkeypatch.setenv(name, value)
+    loaded = Settings(_env_file=None)
+    assert loaded.CATALOG_ENABLED is True
+    assert loaded.S3_SECRET_ACCESS_KEY is not None
+    assert loaded.S3_SECRET_ACCESS_KEY.get_secret_value() == "secret-example-only"
+    assert "secret-example-only" not in repr(loaded) and "AKIAEXAMPLEONLY" not in repr(loaded)
+
+
+@pytest.mark.parametrize("missing", sorted(S3_ENV))
+def test_an_enabled_catalog_names_the_missing_variable_never_a_value(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str], missing: str
+) -> None:
+    monkeypatch.setenv("CATALOG_ENABLED", "true")
+    for name, value in S3_ENV.items():
+        if name != missing:
+            monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError) as raised:
+        Settings(_env_file=None)
+    message = format_validation_error(raised.value)
+    assert missing in message
+    for value in S3_ENV.values():
+        assert value not in message
+
+
+def test_the_catalog_ttl_values_must_be_positive(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]
+) -> None:
+    monkeypatch.setenv("CATALOG_URL_TTL_SECONDS", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)

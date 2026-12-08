@@ -87,6 +87,19 @@ class Settings(BaseSettings):
     # Internal API for CAD workers (/api/v1/internal/cad). False hides the routes (404).
     INTERNAL_API_ENABLED: bool = True
 
+    # 3D model catalog (CONTRATO_CATALOGO_3D.md). Off by default. With CATALOG_ENABLED=true the S3_* values
+    # are required (the check below names the variable, never the value). Read-only use at runtime.
+    CATALOG_ENABLED: bool = False
+    S3_ENDPOINT: AnyHttpUrl | None = None
+    S3_BUCKET: str | None = None
+    S3_ACCESS_KEY_ID: SecretStr | None = None
+    S3_SECRET_ACCESS_KEY: SecretStr | None = None
+    S3_REGION: str | None = None
+    # How long a parsed manifest is reused before catalog/current.json is read again.
+    CATALOG_MANIFEST_TTL_SECONDS: int = Field(default=60, gt=0)
+    # Lifetime of the presigned GLB and poster URLs.
+    CATALOG_URL_TTL_SECONDS: int = Field(default=900, gt=0, le=604800)
+
     # Business defaults (docs/00-assumptions.md)
     QUOTATION_VALIDITY_DAYS: int = Field(default=7, gt=0)
     DEFAULT_CURRENCY: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
@@ -117,7 +130,19 @@ class Settings(BaseSettings):
     def _empty_to_none(cls, value: object) -> object:
         return None if value == "" else value
 
-    @field_validator("EMAIL_PASSWORD", "EMAIL_API_KEY", "SEED_ADMIN_PASSWORD", mode="before")
+    @field_validator("S3_ENDPOINT", "S3_BUCKET", "S3_REGION", mode="before")
+    @classmethod
+    def _empty_s3_to_none(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator(
+        "EMAIL_PASSWORD",
+        "EMAIL_API_KEY",
+        "SEED_ADMIN_PASSWORD",
+        "S3_ACCESS_KEY_ID",
+        "S3_SECRET_ACCESS_KEY",
+        mode="before",
+    )
     @classmethod
     def _empty_secret_to_none(cls, value: object) -> object:
         return None if value == "" else value
@@ -166,6 +191,23 @@ class Settings(BaseSettings):
                 raise ValueError(f"{' and '.join(missing)} must be set when EMAIL_PROVIDER is smtp")
         elif self.EMAIL_API_KEY is None or not self.EMAIL_API_KEY.get_secret_value().strip():
             raise ValueError(f"EMAIL_API_KEY must be set when EMAIL_PROVIDER is {self.EMAIL_PROVIDER}")
+        return self
+
+    @model_validator(mode="after")
+    def _catalog_settings(self) -> "Settings":
+        """With the catalog on every S3 value is needed. The message names the variables, never values."""
+        if not self.CATALOG_ENABLED:
+            return self
+        values: tuple[tuple[str, object], ...] = (
+            ("S3_ENDPOINT", self.S3_ENDPOINT),
+            ("S3_BUCKET", self.S3_BUCKET),
+            ("S3_ACCESS_KEY_ID", self.S3_ACCESS_KEY_ID),
+            ("S3_SECRET_ACCESS_KEY", self.S3_SECRET_ACCESS_KEY),
+            ("S3_REGION", self.S3_REGION),
+        )
+        missing = [name for name, value in values if value is None]
+        if missing:
+            raise ValueError(f"{', '.join(missing)} must be set when CATALOG_ENABLED is true")
         return self
 
     @property

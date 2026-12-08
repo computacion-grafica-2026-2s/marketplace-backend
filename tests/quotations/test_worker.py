@@ -26,6 +26,7 @@ from app.infrastructure.job_queue.policy import (
     CALCULATE_QUOTATION,
     CLEANUP_TEMP_PDF,
     EXPIRE_QUOTATIONS,
+    GENERATE_CAD_PDF,
     SEND_QUOTATION_EMAIL,
     WORKER_BACKEND,
 )
@@ -84,7 +85,13 @@ def test_the_worker_supports_exactly_the_documented_job_types(
     factory: SessionFactory, settings: Settings, clock: FakeClock
 ) -> None:
     worker = make_worker(factory, settings, clock)
-    assert worker.job_types == (CALCULATE_QUOTATION, CLEANUP_TEMP_PDF, EXPIRE_QUOTATIONS)
+    # GENERATE_CAD_PDF is always registered: a catalog job left after CATALOG_ENABLED went off fails cleanly
+    assert set(worker.job_types) == {
+        CALCULATE_QUOTATION,
+        CLEANUP_TEMP_PDF,
+        EXPIRE_QUOTATIONS,
+        GENERATE_CAD_PDF,
+    }
     assert worker.run_once() is False  # empty queue
 
 
