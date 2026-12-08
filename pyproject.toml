@@ -17,6 +17,7 @@ dependencies = [
     "jsonschema==4.26.0",
     "jinja2==3.1.6",
     "httpx==0.28.1",
+    "boto3==1.43.0",
 ]
 
 [dependency-groups]
@@ -49,13 +50,14 @@ files = ["app", "tests", "migrations", "scripts"]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["alembic.*", "aiosmtpd.*"]
+module = ["alembic.*", "aiosmtpd.*", "boto3.*", "botocore.*"]
 ignore_missing_imports = true
 
 [tool.ruff.lint.per-file-ignores]
 "migrations/versions/*" = ["E501"]
 # tests/cad reuses the fixtures of tests/quotations by importing them (pytest fixture re-export).
 "tests/cad/*.py" = ["F811"]
+"tests/catalog/*.py" = ["F811"]
 "tests/notifications/*.py" = ["F811"]
 "tests/orders/*.py" = ["F811"]
 "tests/admin/*.py" = ["F811"]
@@ -105,9 +107,9 @@ layers = [
 ]
 
 [[tool.importlinter.contracts]]
-name = "The job queue knows no feature module"
+name = "Infrastructure packages know no feature module"
 type = "forbidden"
-source_modules = ["app.infrastructure.job_queue"]
+source_modules = ["app.infrastructure.job_queue", "app.infrastructure.catalog"]
 forbidden_modules = ["app.modules", "app.workers", "app.main"]
 
 [[tool.importlinter.contracts]]
@@ -115,3 +117,8 @@ name = "Core and modules never import the application entry points"
 type = "forbidden"
 source_modules = ["app.core", "app.modules", "app.infrastructure"]
 forbidden_modules = ["app.main", "app.workers"]
+[[tool.importlinter.contracts]]
+name = "The S3 client stays inside the catalog infrastructure"
+type = "forbidden"
+source_modules = ["app.core", "app.modules", "app.infrastructure.job_queue", "app.infrastructure.email"]
+forbidden_modules = ["boto3", "botocore", "app.infrastructure.catalog.s3"]
