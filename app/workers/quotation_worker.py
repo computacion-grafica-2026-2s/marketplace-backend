@@ -116,12 +116,14 @@ class QuotationWorker:
         )
         self.register(CLEANUP_TEMP_PDF, lambda job: cad_cleanup.cleanup_temp_pdf(context, job))
         self._cad_dead_hook = cad_service.fail_after_dead_job(context)
-        # GENERATE_CAD_PDF jobs for the BACKEND worker are the catalog ones (the CAD worker claims its own).
-        self.register(
-            GENERATE_CAD_PDF,
-            lambda job: catalog_flow.resolve_catalog_pdf(context, catalog, job),
-            on_final=self._cad_dead_hook,
-        )
+        if catalog is not None:
+            # With the catalog on, GENERATE_CAD_PDF jobs of the BACKEND worker are the catalog ones (the CAD
+            # worker claims its own). Without it the job types of this worker are exactly as before.
+            self.register(
+                GENERATE_CAD_PDF,
+                lambda job: catalog_flow.resolve_catalog_pdf(context, catalog, job),
+                on_final=self._cad_dead_hook,
+            )
 
     # ------------------------------------------------------------------ registration
 

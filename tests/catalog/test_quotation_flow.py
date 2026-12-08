@@ -247,12 +247,19 @@ def test_with_the_catalog_disabled_nothing_changes(
     plain_worker: QuotationWorker,
     pdf_dir: Path,
 ) -> None:
-    assert plain_worker._specs[GENERATE_CAD_PDF] is not None  # handler registered, but never queued
+    assert GENERATE_CAD_PDF not in plain_worker.job_types  # the job types of the worker are as before
     quotation_id = calculate(session, cad_settings, clock, plain_worker)
     (job,) = jobs_of(session, quotation_id, GENERATE_CAD_PDF)
     assert job.worker_type == WORKER_CAD
     assert plain_worker.run_once() is False  # the backend worker does not take CAD jobs
     assert reload_quotation(session, quotation_id).status == "GENERATING_CAD"
+
+
+def test_the_backend_worker_handles_catalog_jobs_only_when_the_catalog_is_on(
+    catalog_worker: QuotationWorker, plain_worker: QuotationWorker
+) -> None:
+    assert GENERATE_CAD_PDF in catalog_worker.job_types
+    assert GENERATE_CAD_PDF not in plain_worker.job_types
 
 
 # ---------------------------------------------------------------------------------- failures and retries
