@@ -24,6 +24,7 @@ from app.infrastructure.job_queue.policy import (
     CALCULATE_QUOTATION,
     CLEANUP_TEMP_PDF,
     EXPIRE_QUOTATIONS,
+    GENERATE_CAD_PDF,
     SEND_ORDER_CONFIRMATION_EMAIL,
     SEND_QUOTATION_EMAIL,
     WORKER_BACKEND,
@@ -118,7 +119,13 @@ def test_the_two_workers_own_disjoint_job_types(
     quotation_worker = QuotationWorker(factory, cad_settings, clock=clock)
     email_worker = EmailWorker(factory, cad_settings, sender, clock=clock)
     assert email_worker.job_types == (SEND_ORDER_CONFIRMATION_EMAIL, SEND_QUOTATION_EMAIL)
-    assert set(quotation_worker.job_types) == {CALCULATE_QUOTATION, CLEANUP_TEMP_PDF, EXPIRE_QUOTATIONS}
+    # GENERATE_CAD_PDF is always registered (catalog jobs, worker_type BACKEND), not the CAD worker's
+    assert set(quotation_worker.job_types) == {
+        CALCULATE_QUOTATION,
+        CLEANUP_TEMP_PDF,
+        EXPIRE_QUOTATIONS,
+        GENERATE_CAD_PDF,
+    }
     assert set(quotation_worker.job_types).isdisjoint(email_worker.job_types)
 
 

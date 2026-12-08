@@ -30,8 +30,17 @@ class CatalogAccessError(CatalogError):
     code = "CATALOG_ACCESS_DENIED"
 
 
+class CatalogMisconfiguredError(CatalogError):
+    """The bucket or the endpoint does not exist (``NoSuchBucket``, a 404 that is not ``NoSuchKey``).
+
+    A configuration problem of the deployment: never read as "empty catalog", not fixed by a retry.
+    """
+
+    code = "CATALOG_MISCONFIGURED"
+
+
 class CatalogObjectNotFoundError(CatalogError):
-    """The object does not exist in the bucket."""
+    """The object does not exist in the bucket (S3 ``NoSuchKey`` only)."""
 
     code = "CATALOG_OBJECT_NOT_FOUND"
 

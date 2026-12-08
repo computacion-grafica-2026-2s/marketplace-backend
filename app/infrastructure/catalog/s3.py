@@ -18,6 +18,7 @@ from app.infrastructure.catalog.errors import (
     CatalogAccessError,
     CatalogError,
     CatalogManifestError,
+    CatalogMisconfiguredError,
     CatalogObjectNotFoundError,
     CatalogUnavailableError,
 )
@@ -29,7 +30,9 @@ CONNECT_TIMEOUT_SECONDS = 5
 READ_TIMEOUT_SECONDS = 20
 MAX_ATTEMPTS = 2
 
-_NOT_FOUND_CODES = frozenset({"NoSuchKey", "404", "NotFound", "NoSuchBucket"})
+# Only NoSuchKey means "the object is not there". NoSuchBucket and any other 404 (wrong endpoint, proxy,
+# bucket name) are deployment errors and must never look like an empty catalog.
+_NOT_FOUND_CODES = frozenset({"NoSuchKey"})
 _ACCESS_CODES = frozenset(
     {
         "AccessDenied",
@@ -47,8 +50,10 @@ def classify_client_error(error: ClientError) -> CatalogError:
     """Map a botocore ``ClientError`` to a catalog error without using any provider text."""
     code = str(error.response.get("Error", {}).get("Code", ""))
     status = int(error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0) or 0)
-    if code in _NOT_FOUND_CODES or status == 404:
+    if code in _NOT_FOUND_CODES:
         return CatalogObjectNotFoundError()
+    if code == "NoSuchBucket" or status == 404:
+        return CatalogMisconfiguredError()
     if code in _ACCESS_CODES or status in (401, 403):
         return CatalogAccessError()
     # 5xx, throttling (SlowDown, 429), request timeouts and anything unknown: a retry can help.
@@ -103,7 +108,13 @@ class S3CatalogStore:
                 body.close()
         except Exception as exc:
             error = classify_exception(exc)
-            logger.warning("catalog read failed", extra={"outcome": error.code})
+            # A deployment error (bucket, credentials) is an ERROR line; a transient one is a warning.
+            level = (
+                logging.WARNING
+                if error.retryable or isinstance(error, CatalogObjectNotFoundError)
+                else logging.ERROR
+            )
+            logger.log(level, "catalog read failed", extra={"outcome": error.code})
             raise error from None
         return data
 

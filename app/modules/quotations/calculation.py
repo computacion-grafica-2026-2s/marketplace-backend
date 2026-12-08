@@ -39,7 +39,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.config import WEEKDAY_CODES
-from app.infrastructure.catalog.manifest import ModelEntry
+from app.infrastructure.catalog.manifest import Manifest, ModelEntry
 from app.infrastructure.job_queue import queue as job_queue
 from app.infrastructure.job_queue.policy import GENERATE_CAD_PDF, WORKER_BACKEND, WORKER_CAD
 from app.infrastructure.job_queue.queue import ClaimedJob, NonRetryableJobError
@@ -131,12 +131,13 @@ def calculate_quotation(ctx: WorkflowContext, job: ClaimedJob) -> dict[str, Any]
 
     if not _start(ctx, quotation_id):
         return {"outcome": OUTCOME_SKIPPED}
-    if ctx.catalog is not None:
-        ctx.catalog.manifest()  # warm the cache outside the transaction; a bucket outage is retried
+    # Read and validated once, before the transaction: the same instance is used inside it, so the bucket is
+    # never read while the quotation row is locked (even if the cache TTL expires meanwhile).
+    manifest = ctx.catalog.manifest() if ctx.catalog is not None else None
     try:
         with ctx.factory() as session, session.begin():
             session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-            return _calculate_and_write(ctx, session, quotation_id, run)
+            return _calculate_and_write(ctx, session, quotation_id, run, manifest)
     except _DATA_ERRORS + (CalculationDataError,) as exc:
         reason, detail = _reason_for(exc)
         with ctx.factory() as session, session.begin():
@@ -201,7 +202,7 @@ def _calendar(ctx: WorkflowContext) -> WorkingCalendar:
 
 
 def _calculate_and_write(
-    ctx: WorkflowContext, session: Session, quotation_id: uuid.UUID, run: int
+    ctx: WorkflowContext, session: Session, quotation_id: uuid.UUID, run: int, manifest: Manifest | None
 ) -> dict[str, Any]:
     quotation = _lock(session, quotation_id)
     if quotation is None or quotation.status != sm.CALCULATING:
@@ -268,7 +269,7 @@ def _calculate_and_write(
     cad_parts = configuration_domain.map_to_cad_parts(
         configuration_service.template_info(product), definitions, normalized
     )
-    catalog_entry = _catalog_model(ctx, template_id=product.inventor_template_id, normalized=normalized)
+    catalog_entry = _catalog_model(manifest, template_id=product.inventor_template_id, normalized=normalized)
     material_rows, price = _price(session, quotation, plan, transport, now)
 
     assert plan.schedule.total_days is not None and plan.delivery_date is not None
@@ -358,18 +359,20 @@ def catalog_job_payload(
 
 
 def _catalog_model(
-    ctx: WorkflowContext, *, template_id: str | None, normalized: configuration_domain.NormalizedConfiguration
+    manifest: Manifest | None,
+    *,
+    template_id: str | None,
+    normalized: configuration_domain.NormalizedConfiguration,
 ) -> tuple[str, ModelEntry] | None:
     """Catalog model (manifest version, entry) for the configuration, or ``None`` for the CAD worker flow.
 
     ``None`` when the catalog is off or its manifest holds no model of this template (products without
     models, such as interior and drones, keep the CAD worker). Raises ``CalculationDataError`` with
-    ``MODEL_NOT_FOUND`` when the template has models but not this combination. The manifest is cached and was
-    warmed before the transaction, so this normally does no I/O.
+    ``MODEL_NOT_FOUND`` when the template has models but not this combination. The manifest was read before
+    transaction and is passed in, so this does no I/O.
     """
-    if ctx.catalog is None or not template_id:
+    if manifest is None or not template_id:
         return None
-    manifest = ctx.catalog.manifest()
     if not manifest.has_template(template_id):
         return None
     entry = manifest.find(template_id, configuration_domain.catalog_parameters(normalized))

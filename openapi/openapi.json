@@ -6847,6 +6847,10 @@
       },
       "ProductModelResponse": {
         "properties": {
+          "catalog_version": {
+            "type": "string",
+            "title": "Catalog Version"
+          },
           "glb_url": {
             "type": "string",
             "title": "Glb Url"
@@ -6870,6 +6874,7 @@
         },
         "type": "object",
         "required": [
+          "catalog_version",
           "glb_url",
           "poster_url",
           "expires_at",

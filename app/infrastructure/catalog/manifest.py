@@ -20,7 +20,6 @@ from pydantic import (
     StrictInt,
     StrictStr,
     ValidationError,
-    field_validator,
     model_validator,
 )
 
@@ -29,15 +28,21 @@ from app.infrastructure.catalog.errors import CatalogManifestError
 SCHEMA_VERSION = 1
 CURRENT_POINTER_PATH = "catalog/current.json"
 VERSION_PATTERN = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}$")
-_PATH_PATTERN = re.compile(r"^catalog/[A-Za-z0-9._/-]+$")
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 _KEY_PATTERN = re.compile(r"^[a-z0-9-]+$")
 _PART_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
-def _check_path(value: str) -> str:
-    if not _PATH_PATTERN.fullmatch(value) or ".." in value.split("/") or "//" in value:
-        raise ValueError("is not a valid bucket path under catalog/")
+_SEGMENT_PATTERN = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
+
+
+def _check_under(value: str, prefix: str) -> str:
+    """``value`` must be ``prefix`` plus ONE file name (no ``.``/``..``, no empty or extra segments)."""
+    if not value.startswith(prefix):
+        raise ValueError(f"is not under {prefix}")
+    name = value[len(prefix) :]
+    if not _SEGMENT_PATTERN.fullmatch(name) or name.endswith(".") or ".." in name:
+        raise ValueError(f"is not a valid file name under {prefix}")
     return value
 
 
@@ -51,21 +56,18 @@ class CurrentPointer(_Strict):
     version: Annotated[StrictStr, Field(pattern=VERSION_PATTERN.pattern)]
     manifest: StrictStr
 
-    @field_validator("manifest")
-    @classmethod
-    def _manifest_path(cls, value: str) -> str:
-        return _check_path(value)
+    @model_validator(mode="after")
+    def _manifest_path(self) -> CurrentPointer:
+        # Exactly catalog/<version>/manifest.json, nothing else.
+        if self.manifest != f"catalog/{self.version}/manifest.json":
+            raise ValueError("the pointer must name catalog/<version>/manifest.json")
+        return self
 
 
 class ObjectRef(_Strict):
     path: StrictStr
     size_bytes: Annotated[StrictInt, Field(gt=0)]
     sha256: Annotated[StrictStr, Field(pattern=_SHA256_PATTERN.pattern)]
-
-    @field_validator("path")
-    @classmethod
-    def _path(cls, value: str) -> str:
-        return _check_path(value)
 
 
 class Part(_Strict):
@@ -74,7 +76,7 @@ class Part(_Strict):
 
 
 class ModelEntry(_Strict):
-    group: StrictStr
+    group: Annotated[StrictStr, Field(pattern=_PART_NAME_PATTERN.pattern)]
     template_id: Annotated[StrictStr, Field(min_length=1)]
     parameters: dict[StrictStr, StrictStr]
     key: Annotated[StrictStr, Field(pattern=_KEY_PATTERN.pattern)]
@@ -104,6 +106,9 @@ class Manifest(_Strict):
     def _build_index(self) -> Manifest:
         index: dict[LookupKey, ModelEntry] = {}
         for entry in self.models:
+            prefix = f"catalog/{self.version}/{entry.group}/"
+            for ref in (entry.pdf, entry.glb, entry.poster):
+                _check_under(ref.path, prefix)
             key = lookup_key(entry.template_id, entry.parameters)
             if key in index:
                 raise ValueError("two models share the same template and parameters")

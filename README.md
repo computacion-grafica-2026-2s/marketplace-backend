@@ -186,12 +186,14 @@ active: no S3 client is created, quotations go to the CAD worker exactly as befo
 ### Code (`app/infrastructure/catalog/`)
 - `store.py`: the `CatalogStore` protocol (`get_document`, `get_object` with size and SHA-256 check, `presign_get`).
   `s3.py`: `S3CatalogStore` (boto3, SigV4, timeouts 5 s and 20 s, 2 attempts). `fake.py`: `FakeCatalogStore` for tests.
-- `manifest.py`: pointer and manifest validation (unsupported `schema_version`, paths outside `catalog/`, duplicate
+- `manifest.py`: pointer and manifest validation (unsupported `schema_version`, paths other than exactly `catalog/<version>/<group>/<file>` (pointer: `catalog/<version>/manifest.json`), duplicate
   combinations are refused) and the lookup by `(template_id, parameters)`: **exact string equality**, key order ignored.
   The backend spells a configuration as the manifest does (`configuration/domain.py`, `catalog_parameters`): ENUM `value`,
   numbers as canonical decimal strings (`"1200"`), booleans `"true"`/`"false"`.
-- `service.py`: `CatalogService` (TTL cache, lookup, `presign`, verified PDF read). A bucket without `catalog/current.json`
-  counts as an empty catalog.
+- `service.py`: `CatalogService` (TTL cache, lookup, `presign`, verified PDF read). Only S3 `NoSuchKey` for `catalog/current.json`
+  counts as an empty catalog (not published yet). `NoSuchBucket`, any other 404, 403, bad credentials or an unreachable
+  endpoint are store errors (`CATALOG_MISCONFIGURED`, `CATALOG_ACCESS_DENIED` or the retryable `CATALOG_UNAVAILABLE`),
+  logged by code only, and never fall back to the CAD flow.
 - Errors (`errors.py`) have fixed messages and a `retryable` flag. S3 failures are classified by error code only
   (not found, access denied, unavailable/throttled); provider text, paths, URLs and credentials are never logged or stored.
 - import-linter: `app.infrastructure.catalog` knows no feature module, and `boto3`/`botocore`/`catalog.s3` are imported
@@ -202,7 +204,7 @@ active: no S3 client is created, quotations go to the CAD worker exactly as befo
 `POST /api/v1/products/{product_id}/model` (any authenticated user). Body `{"configuration": {...}}` (extra fields give 422).
 The configuration is validated and normalized with the same service as `validate-configuration`; an invalid one is 422
 `VALIDATION_FAILED` with `details[].field = body.configuration.<parameter>`. Response 200:
-`{"glb_url", "poster_url", "expires_at", "parts": [{"name", "label"}]}` with presigned URLs (the PDF is never exposed).
+`{"catalog_version", "glb_url", "poster_url", "expires_at", "parts": [{"name", "label"}]}` with presigned URLs (the PDF is never exposed).
 Errors: 404 `MODEL_NOT_AVAILABLE` (no such combination, no model of that template, or catalog disabled); 404 `NOT_FOUND`
 for an unknown, inactive or `COMPONENT` product (same as the other product endpoints); 503 `MODEL_SERVICE_UNAVAILABLE`
 when the bucket cannot be read. The exported OpenAPI is `openapi/openapi.json` (`uv run python -m scripts.export_openapi`);
@@ -230,6 +232,14 @@ and no new job type.
   a crash finds the quotation moved, drops its new copy and succeeds.
 - The calculation reads the manifest before its transaction (cached). A bucket outage with nothing cached makes the calculation
   retry (it also affects products without models while the catalog is enabled).
+- Catalog turned off with catalog jobs in flight: the BACKEND worker always registers the handler; such a job fails with the
+  non-retryable `CATALOG_DISABLED` and the quotation ends in `CAD_GENERATION_FAILED` (nothing stays `PENDING`). Turned on with
+  old-flow quotations in flight: their jobs are `worker_type = CAD` and the CAD worker keeps serving them.
+- Versions: the quotation PDF stays pinned to the version of its calculation (never changed mid-quotation); the endpoint
+  resolves the GLB against the current version and reports it as `catalog_version`. Keep at least the last 3 versions in the
+  bucket (contract section 2): deleting the version of a quotation in flight makes its job fail with `CATALOG_OBJECT_NOT_FOUND`.
+- A COMMIT that raises in the PDF step has an unknown outcome: the temporary copy is kept (the email job may point at it),
+  the job retries, and the hourly cleanup removes an unused copy. Only a failure before the COMMIT deletes the copy.
 - Cleanup (`CLEANUP_TEMP_PDF` and the sweep) only deletes files of `CAD_TEMP_DIRECTORY`; it has no bucket access.
 - Quotation `failure_reason` added: `MODEL_NOT_FOUND`.
 

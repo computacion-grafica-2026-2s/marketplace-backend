@@ -17,7 +17,7 @@ from app.infrastructure.catalog.fake import FakeCatalogStore
 from app.modules.products.models import Product
 from tests.cad.conftest import user_headers
 from tests.catalog.conftest import catalog_parameters_of, default_configuration
-from tests.catalog.support import POINTER_PATH, Model, publish
+from tests.catalog.support import OTHER_VERSION, POINTER_PATH, VERSION, Model, publish
 from tests.quotations.conftest import FakeClock, make_user, product_by_code
 
 EXTERIOR = "EXTERIOR_STUDY"
@@ -59,7 +59,8 @@ def test_it_returns_presigned_links_expiry_and_parts(
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert set(body) == {"glb_url", "poster_url", "expires_at", "parts"}
+    assert set(body) == {"catalog_version", "glb_url", "poster_url", "expires_at", "parts"}
+    assert body["catalog_version"] == VERSION
     assert "combo-a.glb" in body["glb_url"] and "combo-a.jpg" in body["poster_url"]
     assert datetime.fromisoformat(body["expires_at"]) == clock() + timedelta(seconds=900)
     assert body["parts"] == [
@@ -215,3 +216,21 @@ def test_logs_hold_no_presigned_url_or_configuration(
     assert ok.status_code == 200 and missing.status_code == 404
     for forbidden in ("bucket.invalid", "signature", "roof_style", "wall_length", ok.json()["glb_url"]):
         assert forbidden not in caplog.text
+
+
+def test_the_response_reports_the_version_when_the_catalog_is_republished(
+    session: Session,
+    catalog_client: TestClient,
+    headers: dict[str, str],
+    published: Model,
+    store: FakeCatalogStore,
+    clock: FakeClock,
+) -> None:
+    body = {"configuration": default_configuration(session, EXTERIOR)}
+    first = catalog_client.post(url(session), json=body, headers=headers).json()
+    assert first["catalog_version"] == VERSION
+    publish(store, [Model("exterior-study", published.parameters)], OTHER_VERSION)
+    clock.advance(seconds=61)  # the manifest TTL expires
+    second = catalog_client.post(url(session), json=body, headers=headers).json()
+    assert second["catalog_version"] == OTHER_VERSION
+    assert OTHER_VERSION in second["glb_url"] and VERSION not in second["glb_url"]  # links of ONE version

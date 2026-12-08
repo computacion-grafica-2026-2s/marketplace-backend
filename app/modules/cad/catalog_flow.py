@@ -18,7 +18,9 @@ database transaction:
    PDF);
 3. one transaction: quotation ``GENERATING_CAD`` to ``GENERATING_PDF`` to ``SENDING_EMAIL`` and queue
    ``SEND_QUOTATION_EMAIL`` (same helper, payload and key as the worker path). If it does not apply, the
-   copy is deleted again.
+   copy is deleted again if it failed before the COMMIT. If the COMMIT itself raises, the outcome is unknown
+   (it may have been applied and the email job may point at the copy), so the copy is kept, the job is
+   retried and a rerun finds the quotation moved or stores a new copy; the hourly cleanup sweeps strays.
 
 Retries: a bucket failure that can pass (network, timeout, 5xx, throttling) is retried with the job's backoff.
 A SHA-256 or size mismatch, a missing object, refused credentials or a bad PDF end the job at once, and the
@@ -51,6 +53,13 @@ logger = logging.getLogger("app.cad.catalog")
 OUTCOME_FROM_CATALOG = "CATALOG_PDF_STORED"
 OUTCOME_SKIPPED = "SKIPPED"
 PDF_MAGIC = b"%PDF-"
+
+
+class CommitOutcomeUnknownError(Exception):
+    """The COMMIT raised: the transaction may or may not have been applied. The message is a fixed code."""
+
+    def __init__(self) -> None:
+        super().__init__("CATALOG_COMMIT_OUTCOME_UNKNOWN")
 
 
 def _declared_pdf(payload: dict[str, Any]) -> tuple[str, int, str]:
@@ -98,8 +107,14 @@ def resolve_catalog_pdf(
     ref = storage.store_pdf(directory, data)
     try:
         applied = _apply(ctx, quotation_id, ref, sha256, job.idempotency_key)
+    except CommitOutcomeUnknownError:
+        # The COMMIT may have been applied: the SEND_QUOTATION_EMAIL job may already point at this copy. Keep
+        # it. A rerun finds the quotation moved (and skips) or not moved (and stores a new copy); an unused
+        # copy is removed by the hourly cleanup.
+        logger.error("catalog pdf commit outcome unknown, copy kept", extra={"job_id": str(job.id)})
+        raise
     except BaseException:
-        storage.delete_pdf(directory, ref)
+        storage.delete_pdf(directory, ref)  # failed before the COMMIT: nothing refers to the copy
         raise
     if not applied:
         storage.delete_pdf(directory, ref)  # the quotation already moved: only the new copy goes
@@ -121,24 +136,35 @@ def _apply(
 ) -> bool:
     """One transaction. ``False`` when the quotation no longer waits for the PDF."""
     now = ctx.clock()
-    with ctx.factory() as session, session.begin():
-        quotation = session.execute(
-            select(Quotation).where(Quotation.id == quotation_id).with_for_update()
-        ).scalar_one_or_none()
-        if quotation is None or quotation.status not in (sm.GENERATING_CAD, sm.GENERATING_PDF):
-            return False
-        if quotation.status == sm.GENERATING_CAD:
-            sm.transition(quotation, sm.GENERATING_PDF)
-        sm.transition(quotation, sm.SENDING_EMAIL)
-        retention_until = now + timedelta(hours=ctx.settings.CAD_PDF_RETENTION_HOURS)
-        cad_service.enqueue_quotation_email(
-            session,
-            ctx,
-            quotation_id,
-            ref,
-            sha256,
-            retention_until,
-            cad_service.run_number(idempotency_key),
-            now,
-        )
+    with ctx.factory() as session:
+        transaction = session.begin()
+        try:
+            quotation = session.execute(
+                select(Quotation).where(Quotation.id == quotation_id).with_for_update()
+            ).scalar_one_or_none()
+            if quotation is None or quotation.status not in (sm.GENERATING_CAD, sm.GENERATING_PDF):
+                transaction.rollback()
+                return False
+            if quotation.status == sm.GENERATING_CAD:
+                sm.transition(quotation, sm.GENERATING_PDF)
+            sm.transition(quotation, sm.SENDING_EMAIL)
+            retention_until = now + timedelta(hours=ctx.settings.CAD_PDF_RETENTION_HOURS)
+            cad_service.enqueue_quotation_email(
+                session,
+                ctx,
+                quotation_id,
+                ref,
+                sha256,
+                retention_until,
+                cad_service.run_number(idempotency_key),
+                now,
+            )
+            session.flush()
+        except BaseException:
+            transaction.rollback()  # still before the COMMIT: the caller may delete the copy
+            raise
+        try:
+            transaction.commit()
+        except BaseException:
+            raise CommitOutcomeUnknownError() from None
     return True

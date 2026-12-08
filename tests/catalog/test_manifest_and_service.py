@@ -216,3 +216,70 @@ def test_presign_returns_links_for_the_glb_and_the_poster_with_the_expiry() -> N
     links = service.presign(entry)
     assert "combo-a.glb" in links.glb_url and "combo-a.jpg" in links.poster_url
     assert links.expires_at == NOW + timedelta(seconds=900)
+
+
+# ------------------------------------------------------------------------------ path prefix (hostile)
+def _doc_with_path(path: str, field: str = "pdf") -> bytes:
+    document = manifest_document([exterior()])
+    document["models"][0][field]["path"] = path
+    return json.dumps(document).encode()
+
+
+GOOD = f"catalog/{VERSION}/muebles_exterior/"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "catalog/current.json",
+        f"catalog/{OTHER_VERSION}/muebles_exterior/combo-a.pdf",  # another version
+        f"catalog/{VERSION}/otro_grupo/combo-a.pdf",  # another group
+        f"catalog/{VERSION}/combo-a.pdf",  # no group
+        f"catalog/{VERSION}/muebles_exterior/../combo-a.pdf",
+        f"catalog/{VERSION}/muebles_exterior/../../{OTHER_VERSION}/muebles_exterior/combo-a.pdf",
+        f"{GOOD}sub/combo-a.pdf",  # nested
+        f"{GOOD}/combo-a.pdf",  # empty segment
+        f"{GOOD}",  # no file name
+        f"{GOOD}..",
+        f"{GOOD}.",
+        f"{GOOD}a..pdf",
+        f"{GOOD}.hidden",
+        f"catalog//{VERSION}/muebles_exterior/combo-a.pdf",
+        f"/catalog/{VERSION}/muebles_exterior/combo-a.pdf",
+        f"catalog/{VERSION}/muebles_exterior/combo a.pdf",
+        f"catalog/{VERSION}/muebles_exterior/combo%2e%2e.pdf",
+        f"catalog/{VERSION}/muebles_exterior\\combo-a.pdf",
+        f"catalog/{VERSION}/muebles_exterior/combo-a.pdf\n",
+        f"s3://other/{GOOD}combo-a.pdf",
+        f"catalog/{VERSION[:-1]}/muebles_exterior/combo-a.pdf",
+    ],
+)
+@pytest.mark.parametrize("field", ["pdf", "glb", "poster"])
+def test_a_path_outside_the_group_prefix_is_refused(path: str, field: str) -> None:
+    with pytest.raises(CatalogManifestError):
+        parse_manifest(_doc_with_path(path, field))
+
+
+def test_a_group_with_path_characters_is_refused() -> None:
+    document = manifest_document([exterior()])
+    document["models"][0]["group"] = "a/../b"
+    with pytest.raises(CatalogManifestError):
+        parse_manifest(json.dumps(document).encode())
+
+
+@pytest.mark.parametrize(
+    "manifest_path",
+    [
+        "catalog/current.json",
+        f"catalog/{OTHER_VERSION}/manifest.json",
+        f"catalog/{VERSION}/../{VERSION}/manifest.json",
+        f"catalog/{VERSION}/other.json",
+        f"catalog/{VERSION}/manifest.json/",
+        f"catalog/{VERSION}//manifest.json",
+        "catalog/../secret.json",
+    ],
+)
+def test_the_pointer_must_name_exactly_its_own_manifest(manifest_path: str) -> None:
+    document = {**pointer_document(), "manifest": manifest_path}
+    with pytest.raises(CatalogManifestError):
+        parse_pointer(json.dumps(document).encode())

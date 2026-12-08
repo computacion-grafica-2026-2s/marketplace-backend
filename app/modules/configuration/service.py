@@ -90,10 +90,13 @@ def model_for_configuration(
     catalog: CatalogService | None,
     product_id: uuid.UUID,
     configuration: dict[str, Any],
-) -> tuple[ModelEntry, ModelLinks]:
+) -> tuple[ModelEntry, ModelLinks, str]:
     """Entry of the 3D catalog and presigned links for a product configuration.
 
     The configuration goes through the same validation and normalization as ``validate-configuration``.
+    Also returns the catalog version the links belong to. The GLB is resolved against the CURRENT version on
+    every call, while a quotation PDF stays pinned to the version of its calculation, so the two can differ
+    after a new publication: the client compares ``catalog_version`` with the one it already shows.
     Raises ``ModelNotAvailableError`` (404) when the catalog is off or has no such combination.
     """
     product, definitions = definitions_for(session, product_id)
@@ -108,10 +111,11 @@ def model_for_configuration(
     if catalog is None or not product.inventor_template_id:
         raise ModelNotAvailableError()
     try:
-        entry = catalog.find_model(product.inventor_template_id, domain.catalog_parameters(result.normalized))
+        manifest = catalog.manifest()  # one manifest: the links and the reported version agree
+        entry = manifest.find(product.inventor_template_id, domain.catalog_parameters(result.normalized))
         if entry is None:
             raise ModelNotAvailableError()
-        return entry, catalog.presign(entry)
+        return entry, catalog.presign(entry), manifest.version
     except CatalogError as exc:
         logger.error("catalog model lookup failed", extra={"outcome": exc.code})
         raise ModelServiceUnavailableError() from None

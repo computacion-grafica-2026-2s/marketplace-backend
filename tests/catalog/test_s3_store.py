@@ -18,6 +18,7 @@ from app.infrastructure.catalog.errors import (
     CatalogError,
     CatalogIntegrityError,
     CatalogManifestError,
+    CatalogMisconfiguredError,
     CatalogObjectNotFoundError,
     CatalogUnavailableError,
 )
@@ -85,6 +86,13 @@ def test_a_larger_object_than_declared_is_cut_and_refused(store: S3CatalogStore,
     ("code", "status", "expected"),
     [
         ("NoSuchKey", 404, CatalogObjectNotFoundError),
+        ("NoSuchBucket", 404, CatalogMisconfiguredError),
+        ("404", 404, CatalogMisconfiguredError),
+        ("NotFound", 404, CatalogMisconfiguredError),
+        ("SomethingElse", 404, CatalogMisconfiguredError),
+        ("SignatureDoesNotMatch", 403, CatalogAccessError),
+        ("403", 403, CatalogAccessError),
+        ("Unauthorized", 401, CatalogAccessError),
         ("AccessDenied", 403, CatalogAccessError),
         ("InvalidAccessKeyId", 403, CatalogAccessError),
         ("InternalError", 500, CatalogUnavailableError),
@@ -110,6 +118,7 @@ def test_provider_errors_are_classified_without_provider_text(
     assert raised.value.__cause__ is None and raised.value.__suppress_context__
     assert provider_text not in caplog.text
     assert raised.value.retryable is (expected is CatalogUnavailableError)
+    assert isinstance(raised.value, expected) and type(raised.value) is expected
 
 
 def test_an_oversized_document_is_refused(
@@ -135,3 +144,45 @@ def test_a_presigned_url_is_generated_offline_and_has_the_ttl(
     assert SECRET_KEY not in url
     # Neither the credentials nor the URL reach the logs.
     assert SECRET_KEY not in caplog.text and "X-Amz-Signature" not in caplog.text
+
+
+def test_an_unreachable_endpoint_is_a_retryable_store_error(
+    store: S3CatalogStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from botocore.exceptions import EndpointConnectionError
+
+    def refuse(**_kwargs: Any) -> None:
+        raise EndpointConnectionError(endpoint_url="https://secret.invalid")
+
+    monkeypatch.setattr(store._client, "get_object", refuse)
+    with pytest.raises(CatalogUnavailableError) as raised:
+        store.get_document("catalog/current.json")
+    assert raised.value.retryable and "secret.invalid" not in str(raised.value)
+
+
+@pytest.mark.parametrize("code", ["NoSuchBucket", "AccessDenied", "InvalidAccessKeyId", "404"])
+def test_a_misconfigured_bucket_is_never_an_empty_catalog(
+    store: S3CatalogStore, stub: Stubber, caplog: pytest.LogCaptureFixture, code: str
+) -> None:
+    from app.infrastructure.catalog.service import CatalogService
+
+    stub.add_client_error(
+        "get_object",
+        service_error_code=code,
+        service_message="provider text",
+        http_status_code=403 if code in ("AccessDenied", "InvalidAccessKeyId") else 404,
+    )
+    with caplog.at_level(logging.WARNING), pytest.raises(CatalogError) as raised:
+        CatalogService(store).manifest()  # no cached manifest: the error propagates, no empty manifest
+    assert not isinstance(raised.value, CatalogObjectNotFoundError)
+    assert "provider text" not in caplog.text
+    assert any(r.levelno >= logging.ERROR and r.outcome == raised.value.code for r in caplog.records)  # type: ignore[attr-defined]
+
+
+def test_only_no_such_key_on_current_json_is_an_unpublished_catalog(
+    store: S3CatalogStore, stub: Stubber
+) -> None:
+    from app.infrastructure.catalog.service import CatalogService
+
+    stub.add_client_error("get_object", service_error_code="NoSuchKey", http_status_code=404)
+    assert CatalogService(store).manifest().models == []

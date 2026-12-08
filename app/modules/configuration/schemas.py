@@ -33,6 +33,9 @@ class ModelPartResponse(BaseModel):
 class ProductModelResponse(BaseModel):
     """Presigned, short-lived links to the 3D model of a configuration (POST /products/{id}/model)."""
 
+    # Catalog version the links belong to. A quotation PDF stays on the version of its calculation, so the
+    # client can detect a different (newer) version by comparing this value.
+    catalog_version: str
     glb_url: str
     poster_url: str
     expires_at: datetime

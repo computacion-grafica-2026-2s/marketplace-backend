@@ -58,8 +58,9 @@ def get_product_model(
     session: Annotated[Session, Depends(get_session)],
     catalog: Annotated[CatalogService | None, Depends(get_catalog)],
 ) -> ProductModelResponse:
-    entry, links = service.model_for_configuration(session, catalog, product_id, body.configuration)
+    entry, links, version = service.model_for_configuration(session, catalog, product_id, body.configuration)
     return ProductModelResponse(
+        catalog_version=version,
         glb_url=links.glb_url,
         poster_url=links.poster_url,
         expires_at=links.expires_at,
