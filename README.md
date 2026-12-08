@@ -175,13 +175,14 @@ uv run python -m scripts.seed
 Needs the normal settings (at least `DATABASE_URL`) and an up-to-date schema. Idempotent: rows are upserted
 by `code` (products), `(product, name)` (parameters, components) or email (admin), and a second run creates
 nothing. A product row that exists is reset to the seed values; rows not listed in the seed are left alone.
-- Reference data (every environment): 12 SELLABLE products, 3 per category (template ids `interior-study`, `exterior-study`, `music-box`, `drone-chassis`, version `PLACEHOLDER-1`):
+- Reference data (every environment): 8 SELLABLE products (template ids `interior-study`, `exterior-study`, `music-box`, `drone-chassis`, version `PLACEHOLDER-1`):
   - `MUEBLE_INTERIOR`: `INTERIOR_STUDY`, `INTERIOR_COMPACT`, `INTERIOR_WIDE`
-  - `MUEBLE_EXTERIOR`: `EXTERIOR_STUDY`, `EXTERIOR_PERGOLA`, `EXTERIOR_GAZEBO`
-  - `CAJA_MUSICAL`: `MUSIC_BOX_SMALL`, `MUSIC_BOX`, `MUSIC_BOX_LARGE`
+  - `MUEBLE_EXTERIOR`: `EXTERIOR_TABLE_3D` "Mesa con bancas y sombrilla" (template `exterior-study`), ENUM parameters `forma` (rectangular, hexagonal), `capacidad` ("4", "6", "8"), `sombrilla` (ninguna, abierta, cerrada), `acabado` (madera, acero): 36 combinations
+  - `CAJA_MUSICAL`: `MUSIC_BOX_3D` "Caja musical" (template `music-box`), ENUM parameters `diseno` (abanico, floral, llamas, mandala, rombos) and `tamano` (pequeno 110 x 80 x 65 mm, mediano 150 x 110 x 85, grande 200 x 140 x 105): 15 combinations
   - `CHASIS_DRON`: `DRONE_CHASSIS`, `DRONE_CHASSIS_LIGHT`, `DRONE_CHASSIS_HEAVY`
-
-  Plus `TABLE`, `CHAIR` (COMPONENT), 2 or 3 parameters per sellable product (31 in total) and the `INTERIOR_STUDY` components `table` and `chair` (`quantity_formula` `1`). The data model is described in [docs/modelo-de-datos.md](docs/modelo-de-datos.md).
+  Plus `TABLE`, `CHAIR` (COMPONENT), 22 parameters across the sellable products and the `INTERIOR_STUDY` components `table` and `chair` (`quantity_formula` `1`). The option values of the two 3D products are strings and exactly those of the 3D catalog manifest (`CONTRATO_CATALOGO_3D.md`, section 4). The data model is described in [docs/modelo-de-datos.md](docs/modelo-de-datos.md).
+- **Retired products**: `RETIRED_PRODUCT_CODES` in `scripts/seed.py` (`EXTERIOR_STUDY`, `EXTERIOR_PERGOLA`, `EXTERIOR_GAZEBO`, `MUSIC_BOX_SMALL`, `MUSIC_BOX`, `MUSIC_BOX_LARGE`). Every run sets `is_active = false` on them when they exist (never deletes: quotations may reference them), so the public catalog no longer lists them. Idempotent.
+- `uv run python -m scripts.catalog_domain` prints, as JSON, the parameter values and the number of combinations of each template with 3D models (`music-box`: 15, `exterior-study`: 36), computed from the seed definitions without a database.
 - Sample data (only when `APP_ENV` is `development` or `test`): an `ADMIN` user from `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` when both are set (password at least 12 characters, not `replace_me`). An existing account with that email is never modified. No customer is created.
 - **Every catalog value is PLACEHOLDER** (marked in descriptions, display names and option labels). Replace it with real data before real use. Materials, prices, operations and transport rates are PLACEHOLDER sample data too, see "Seed data: master data" below.
 
@@ -735,21 +736,24 @@ and chair example works end to end:
   component product), `C1` chair fabrication 3 days (WOOD_CHAIR `4`, owned by `CHAIR`), `F1` assembly 1 day (FASTENERS `16`,
   component inputs `table` and `chair`), `F2` packaging 1 day, `F3` transportation from `TRANSPORT_RATE`; dependencies
   `F1 > F2 > F3`.
-- A procedure for each of the other 11 sellable products (operations, dependencies, material formulas over the
+- A procedure for each of the other 7 sellable products (operations, dependencies, material formulas over the
   parameters, optional conditions). Default totals with the 3-day CO transport rate:
 
   | Category | Procedure (working days) | Defaults |
   |---|---|---|
   | Mueble interior (`INTERIOR_COMPACT`, `INTERIOR_WIDE`) | Corte de tableros (1 or 2, `WOOD_BOARD`) > Lijado y barnizado (1, `VARNISH`) > Ensamble (1) > Empaque (1) > Transporte | 7, 8 |
-  | Mueble exterior (`EXTERIOR_*`) | [Corte de vigas y postes (2 or 3, `TREATED_TIMBER`) > Tratamiento para intemperie (2)] in parallel with Fabricación del techo (2, `ROOF_PANEL`) > Ensamble y anclaje (2 or 3, `ANCHOR`) > Empaque > Transporte | 10, 10, 12 |
-  | Caja musical (`MUSIC_BOX*`) | [Corte y fresado (1, `FINE_WOOD`) > Grabado láser (1, only if `p.engraving`) > Lacado (1)] in parallel with Afinación del mecanismo (1, `MUSIC_MECHANISM`) > Montaje (1) > Empaque > Transporte | 7, 7, 8 |
+  | Mueble exterior (`EXTERIOR_TABLE_3D`) | [Corte de vigas y tableros (2, `TREATED_TIMBER`) > Tratamiento para intemperie (2)] in parallel with Fabricación de la sombrilla (2, `ROOF_PANEL`) > Ensamble y anclaje (2, `ANCHOR`) > Empaque > Transporte | 10 |
+  | Caja musical (`MUSIC_BOX_3D`) | [Corte y fresado (1, `FINE_WOOD`) > Grabado láser del diseño (1) > Lacado (1)] in parallel with Afinación del mecanismo (1, `MUSIC_MECHANISM`) > Montaje (1) > Empaque > Transporte | 8 |
   | Chasis dron (`DRONE_*`) | Corte CNC de placas (1 or 2, `FRAME_PLATE` = `0.04 + p.arm_count * p.arm_length * 0.00006`) > Refuerzo de brazos largos (1, only if `p.arm_length > 300`) > Ensamble (1) > Prueba de balance (1, only if `p.arm_count >= 6`) > Empaque > Transporte | 6, 6, 9 |
 
+  The two 3D products use constant quantities and no conditional steps: the formula engine only receives NUMBER,
+  INTEGER and BOOLEAN values, so ENUM parameters (`forma`, `capacidad`, `sombrilla`, `acabado`, `diseno`, `tamano`)
+  cannot be used in formulas or conditions yet (a formula that names one fails with `UNKNOWN_IDENTIFIER`).
   Durations are fixed per operation, so the configuration changes the time through conditional steps and through
   material demand: when a larger configuration needs more material than is in stock, a procurement node with the
   material lead time is added before the operation (tested with `INTERIOR_WIDE`: 8 days with stock, 12 without).
   A run also deletes the generic `Assembly/Packaging/Transportation (PLACEHOLDER)` chain that earlier seed versions
-  created for these products. The data passes the same validator (V1 to V8) as admin edits (tested for all 12).
+  created for these products. The data passes the same validator (V1 to V8) as admin edits (tested for all 8).
 - Transport rate: country `CO` (country default only), 3 days, 15.00 USD.
 - Pricing parameters: `labor_rate_per_day.FABRICATION` 20, `.ASSEMBLY` 20, `.PACKAGING` 10, `overhead_percent`,
   `margin_percent`, `tax_percent` 0 (so quotations from seed data carry `pricing_configured = false`).

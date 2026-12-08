@@ -106,8 +106,8 @@ def test_sample_master_data_content(empty_db: URL, settings: Settings) -> None:
         operations = list(session.scalars(select(ProductionOperation)))
         by_name = {op.name: op for op in operations}
         # 5 for the table and chair example (INTERIOR_STUDY), then per category: 5 for each other interior
-        # product, 6 per exterior product, 7 per music box and 6 per drone chassis.
-        assert len(operations) == 5 + 2 * 5 + 3 * 6 + 3 * 7 + 3 * 6
+        # product, 6 for the exterior table, 7 for the music box and 6 per drone chassis.
+        assert len(operations) == 5 + 2 * 5 + 6 + 7 + 3 * 6
         assert not any("PLACEHOLDER)" in op.name for op in operations)  # the old generic chain is gone
         t1, c1 = by_name["T1 Table fabrication"], by_name["C1 Chair fabrication"]
         assert (t1.operation_type, t1.duration_days) == ("FABRICATION", D("5"))
@@ -132,17 +132,18 @@ def test_sample_master_data_content(empty_db: URL, settings: Settings) -> None:
         assert (
             formulas[("Corte CNC de placas", "FRAME_PLATE")] == "0.04 + p.arm_count * p.arm_length * 0.00006"
         )
-        assert formulas[("Corte y fresado de la caja", "FINE_WOOD")] == "p.box_width * 0.01"
+        # The 3D products have constant quantities: the formula engine cannot read ENUM parameters yet.
+        assert formulas[("Corte y fresado de la caja", "FINE_WOOD")] == "1.2"
+        assert formulas[("Corte de vigas y tableros", "TREATED_TIMBER")] == "24"
         conditions = {op.name: op.condition_expr for op in operations if op.condition_expr is not None}
         assert conditions == {
-            "Grabado láser": "p.engraving",
             "Refuerzo de brazos largos": "p.arm_length > 300",
             "Prueba de balance multirrotor": "p.arm_count >= 6",
         }
         assert count(session, OperationComponentInput) == 2  # table and chair into F1
-        # INTERIOR_STUDY (F1>F2, F2>F3), 4 per other interior product, 5 per exterior product, 6 per music
-        # box and 5 per drone chassis.
-        assert count(session, OperationDependency) == 2 + 2 * 4 + 3 * 5 + 3 * 6 + 3 * 5
+        # INTERIOR_STUDY (F1>F2, F2>F3), 4 per other interior product, 5 for the exterior table, 6 for the
+        # music box and 5 per drone chassis.
+        assert count(session, OperationDependency) == 2 + 2 * 4 + 5 + 6 + 3 * 5
     engine.dispose()
 
 
@@ -254,15 +255,10 @@ def test_seed_data_passes_the_validator_and_plans_for_every_sellable_product(
             # cut 1 + varnish 1 + assembly 1 + packaging 1 + transport 3
             ("INTERIOR_COMPACT", {"table_width": D("900")}, D("7")),
             ("INTERIOR_WIDE", {"table_width": D("1600")}, D("8")),
-            # max(cut 2 + treatment 2, roof 2) + assembly 2 + packaging 1 + transport 3
-            ("EXTERIOR_STUDY", {"wall_length": D("3000")}, D("10")),
-            ("EXTERIOR_PERGOLA", {"wall_length": D("4000")}, D("10")),
-            ("EXTERIOR_GAZEBO", {"wall_length": D("5000")}, D("12")),
-            # max(cut 1 + [engraving 1] + lacquer 1, mechanism 1) + mounting 1 + packaging 1 + transport 3
-            ("MUSIC_BOX_SMALL", {"box_width": D("90"), "engraving": False}, D("7")),
-            ("MUSIC_BOX", {"box_width": D("120"), "engraving": False}, D("7")),
-            ("MUSIC_BOX", {"box_width": D("120"), "engraving": True}, D("8")),
-            ("MUSIC_BOX_LARGE", {"box_width": D("180"), "engraving": True}, D("8")),
+            # max(cut 2 + treatment 2, umbrella 2) + assembly 2 + packaging 1 + transport 3
+            ("EXTERIOR_TABLE_3D", {}, D("10")),
+            # max(cut 1 + engraving 1 + lacquer 1, mechanism 1) + mounting 1 + packaging 1 + transport 3
+            ("MUSIC_BOX_3D", {}, D("8")),
             # cut + [reinforcement if arm > 300] + assembly 1 + [balance if arms >= 6] + packaging 1
             # + transport 3
             ("DRONE_CHASSIS", {"arm_length": D("250"), "arm_count": D("4")}, D("6")),
@@ -324,7 +320,7 @@ def test_reseeding_a_database_with_the_old_generic_chain_replaces_it(
     engine = create_engine(empty_db)
     with Session(engine) as session:
         seed.seed_reference_data(session)
-        product = product_by_code(session, "MUSIC_BOX")
+        product = product_by_code(session, "MUSIC_BOX_3D")
         old = [
             ProductionOperation(product_id=product.id, name=name, operation_type=kind, duration_days=D("1"))
             for name, kind in (
@@ -343,19 +339,19 @@ def test_reseeding_a_database_with_the_old_generic_chain_replaces_it(
                 select(ProductionOperation.name).where(ProductionOperation.product_id == product.id)
             )
         )
-        assert names == {op.name for op in seed.OPERATIONS if op.product_code == "MUSIC_BOX"}
+        assert names == {op.name for op in seed.OPERATIONS if op.product_code == "MUSIC_BOX_3D"}
         repository = ProductionRepository(session)
         catalog = repository.load_catalog(product.id)
         plan = plan_quotation(
             catalog,
             str(product.id),
-            {"box_width": D("120"), "engraving": False},
+            {},
             repository.load_materials_for(catalog),
             WorkingCalendar(),
             WEDNESDAY.date(),
             transport_duration_days=D("3"),
         )
-        assert plan.schedule.total_days == D("7")
+        assert plan.schedule.total_days == D("8")
     engine.dispose()
 
 

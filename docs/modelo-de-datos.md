@@ -27,8 +27,8 @@ camino más largo del grafo, no la suma de todas las operaciones, porque las ram
 
 Así la configuración del cliente cambia el tiempo de entrega de dos formas:
 
-- **Operaciones condicionales.** `condition_expr` decide si la operación existe. Por ejemplo, el grabado láser de la
-  caja musical solo se hace con `p.engraving`, y la prueba de balance del dron solo cuando `p.arm_count >= 6`.
+- **Operaciones condicionales.** `condition_expr` decide si la operación existe. Por ejemplo, el refuerzo de los
+  brazos largos del dron solo se hace con `p.arm_length > 300`, y la prueba de balance del dron solo cuando `p.arm_count >= 6`.
 - **Material.** Las fórmulas de cantidad dependen de las medidas. Si el pedido necesita más material del que hay en
   stock, el planificador agrega un paso de compra con el tiempo de reposición del material
   (`materials.procurement_lead_time_days`) antes de la operación que lo usa.
@@ -297,8 +297,8 @@ catálogo, y los procedimientos se cargan desde la administración.
 |---|---|---|
 | Mueble interior (`INTERIOR_STUDY`) | Mesa (5) y silla (3, más 2 de compra si no hay madera) en paralelo > Ensamble (1) > Empaque (1) > Transporte | 10 |
 | Mueble interior (`INTERIOR_COMPACT`, `INTERIOR_WIDE`) | Corte de tableros (1 o 2) > Lijado y barnizado (1) > Ensamble (1) > Empaque (1) > Transporte | 7 y 8 |
-| Mueble exterior (`EXTERIOR_STUDY`, `EXTERIOR_PERGOLA`, `EXTERIOR_GAZEBO`) | Corte de vigas (2 o 3) > Tratamiento para intemperie (2), en paralelo con Fabricación del techo (2) > Ensamble y anclaje (2 o 3) > Empaque (1) > Transporte | 10, 10 y 12 |
-| Caja musical (`MUSIC_BOX_SMALL`, `MUSIC_BOX`, `MUSIC_BOX_LARGE`) | Corte y fresado (1) > Grabado láser (1, solo con grabado) > Lacado (1), en paralelo con Afinación del mecanismo (1) > Montaje (1) > Empaque (1) > Transporte | 7, o 8 con grabado |
+| Mueble exterior (`EXTERIOR_TABLE_3D`) | Corte de vigas y tableros (2) > Tratamiento para intemperie (2), en paralelo con Fabricación de la sombrilla (2) > Ensamble y anclaje (2) > Empaque (1) > Transporte | 10 |
+| Caja musical (`MUSIC_BOX_3D`) | Corte y fresado (1) > Grabado láser del diseño (1) > Lacado (1), en paralelo con Afinación del mecanismo (1) > Montaje (1) > Empaque (1) > Transporte | 8 |
 | Chasis dron (`DRONE_CHASSIS`, `DRONE_CHASSIS_LIGHT`, `DRONE_CHASSIS_HEAVY`) | Corte CNC (1 o 2) > Refuerzo (1, brazos de más de 300 mm) > Ensamble (1) > Prueba de balance (1, 6 brazos o más) > Empaque (1) > Transporte | 6, 6 y 9 |
 
 Ejemplo de cómo cambia el tiempo con las medidas: con 2 m² de tablero en stock, una mesa amplia de 1000 mm

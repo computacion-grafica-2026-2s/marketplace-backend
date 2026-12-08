@@ -245,7 +245,7 @@ def test_unknown_inactive_and_component_products_are_404(
             QUOTATIONS, json=body(session, product_id=str(product_id), configuration={}), headers=auth
         )
         assert response.status_code == 404 and error(response)["code"] == "NOT_FOUND"
-    music = product_by_code(session, "MUSIC_BOX")
+    music = product_by_code(session, "MUSIC_BOX_3D")
     music.is_active = False
     session.commit()
     response = client.post(

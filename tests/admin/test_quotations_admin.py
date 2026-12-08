@@ -258,12 +258,12 @@ def test_list_filters_pagination_and_privacy(
     alice = make_user(session, "Alice")
     bob = make_user(session, "Bob")
     made = []
-    for owner, code in ((alice, "INTERIOR_STUDY"), (bob, "INTERIOR_STUDY"), (alice, "EXTERIOR_STUDY")):
+    for owner, code in ((alice, "INTERIOR_STUDY"), (bob, "INTERIOR_STUDY"), (alice, "EXTERIOR_TABLE_3D")):
         clock.advance(hours=1)
         configuration = (
             {"table_width": 1200, "wood_finish": "oak"}
             if code == "INTERIOR_STUDY"
-            else {"wall_length": 3000, "roof_style": "flat"}
+            else {"forma": "rectangular", "capacidad": "6", "sombrilla": "abierta", "acabado": "madera"}
         )
         made.append(
             new_quotation(session, cad_settings, clock, owner, code=code, configuration=configuration)
@@ -299,7 +299,7 @@ def test_list_filters_pagination_and_privacy(
 
     assert ids(user_id=str(alice.id)) == [str(made[2].id), str(made[0].id)]
     assert ids(user_id=str(bob.id)) == [str(made[1].id)]
-    assert ids(product_id=str(product_id(session, "EXTERIOR_STUDY"))) == [str(made[2].id)]
+    assert ids(product_id=str(product_id(session, "EXTERIOR_TABLE_3D"))) == [str(made[2].id)]
     assert ids(status="GENERATING_CAD") == [str(made[0].id)]
     assert ids(status="PENDING") == [str(made[2].id), str(made[1].id)]
     first = made[0].created_at
