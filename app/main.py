@@ -8,10 +8,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core import health
+from app.core.clock import utc_now
 from app.core.config import Settings, load_settings_or_exit
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import CorrelationIdMiddleware
+from app.infrastructure.catalog import build_catalog_service
 from app.infrastructure.persistence import registry  # noqa: F401  (registers every table for foreign keys)
 from app.modules.admin import api as admin_api
 from app.modules.authentication import api as auth_api
@@ -37,6 +39,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Marketplace API", version="0.1.0", docs_url="/docs", openapi_url="/openapi.json")
     app.state.settings = settings
+    # None when CATALOG_ENABLED is false. The clock is read at call time so tests can move it.
+    app.state.catalog = build_catalog_service(settings, lambda: getattr(app.state, "clock", utc_now)())
     app.state.rate_limiter = RateLimiter()  # in-process, single-process only (see rate_limit.py)
 
     app.add_middleware(

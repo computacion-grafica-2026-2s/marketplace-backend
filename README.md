@@ -158,6 +158,7 @@ Endpoints (prefix `/api/v1`, any authenticated user, `require_user`):
 | `GET /products/{id}` | Same shape. Inactive, `COMPONENT` and unknown ids all give 404 `NOT_FOUND`. Template ids are never returned. |
 | `GET /products/{id}/parameters` | Parameter definitions ordered by `display_order`. |
 | `POST /products/{id}/validate-configuration` | Body `{"configuration": {name: value}}` (other body fields give 422). Always 200 for a well-formed request: `{valid, normalized_configuration, errors: [{parameter, code, message}]}`. `normalized_configuration` is null when invalid. Nothing is persisted. |
+| `POST /products/{id}/model` | Presigned GLB and poster links of the 3D model of a configuration, see "3D model catalog". 404 `MODEL_NOT_AVAILABLE` when there is none. |
 Error codes per parameter (one per parameter, plus one `UNKNOWN_PARAMETER` per extra key): `REQUIRED`,
 `OUT_OF_RANGE`, `NOT_IN_STEP`, `NOT_INTEGER`, `INVALID_OPTION`, `WRONG_TYPE`, `UNKNOWN_PARAMETER`.
 Check order for numbers: type, integer, range, step. Steps count from `min_value` (from 0 when there is none).
@@ -168,6 +169,70 @@ Numeric representation (decision recorded here, differs from the draft OpenAPI, 
 - In API responses (`min_value`, `max_value`, `step_value`, numeric `default_value`, numeric entries of `normalized_configuration`) numbers are **canonical decimal strings**: plain notation, no exponent, no trailing zeros (`"1200"`, `"12.5"`, `"0"`). ENUM values are strings and BOOLEAN values are JSON booleans. `configuration_to_json` sorts keys, so a configuration always serializes to the same bytes.
 - The CAD mapping (`app/modules/configuration/domain.py`, `map_to_cad_parts(template, definitions, normalized)`) returns the `product` and `parameters` parts of the cad-job payload. There NUMBER and INTEGER values are JSON numbers (an int when integral, otherwise a float), as the contract schema requires. Parameters without `inventor_parameter_name` are not sent. A product without template id and version raises `CadMappingError`.
 Module layout: `configuration/domain.py` is pure (no database, no HTTP). `configuration/service.py` loads definitions through `products/service.py`. The route for validation lives in `configuration/api.py`.
+## 3D model catalog (task T5)
+Contract: `CONTRATO_CATALOGO_3D.md` (bucket layout, `manifest.json` schema_version 1). Models are built ahead of time and
+uploaded to a private S3 bucket; the backend only **reads** it. With `CATALOG_ENABLED=false` (the default) nothing below is
+active: no S3 client is created, quotations go to the CAD worker exactly as before and `POST /products/{id}/model` answers 404.
+
+### Settings
+| Variable | Default | Notes |
+|---|---|---|
+| `CATALOG_ENABLED` | `false` | `true` makes the five `S3_*` values required. The startup error names the missing variable, never a value |
+| `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION` | none | Bucket coordinates (S3-compatible, for example Railway Buckets) |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | none | Secrets (`SecretStr`, never logged). Use a key with read access only |
+| `CATALOG_MANIFEST_TTL_SECONDS` | `60` | Cache of the parsed manifest. After it, `catalog/current.json` is read again; `manifest.json` only when the version changed. During a bucket outage the cached manifest keeps being served |
+| `CATALOG_URL_TTL_SECONDS` | `900` | Lifetime of the presigned GLB and poster URLs |
+
+### Code (`app/infrastructure/catalog/`)
+- `store.py`: the `CatalogStore` protocol (`get_document`, `get_object` with size and SHA-256 check, `presign_get`).
+  `s3.py`: `S3CatalogStore` (boto3, SigV4, timeouts 5 s and 20 s, 2 attempts). `fake.py`: `FakeCatalogStore` for tests.
+- `manifest.py`: pointer and manifest validation (unsupported `schema_version`, paths outside `catalog/`, duplicate
+  combinations are refused) and the lookup by `(template_id, parameters)`: **exact string equality**, key order ignored.
+  The backend spells a configuration as the manifest does (`configuration/domain.py`, `catalog_parameters`): ENUM `value`,
+  numbers as canonical decimal strings (`"1200"`), booleans `"true"`/`"false"`.
+- `service.py`: `CatalogService` (TTL cache, lookup, `presign`, verified PDF read). A bucket without `catalog/current.json`
+  counts as an empty catalog.
+- Errors (`errors.py`) have fixed messages and a `retryable` flag. S3 failures are classified by error code only
+  (not found, access denied, unavailable/throttled); provider text, paths, URLs and credentials are never logged or stored.
+- import-linter: `app.infrastructure.catalog` knows no feature module, and `boto3`/`botocore`/`catalog.s3` are imported
+  only by the factory in `app/infrastructure/catalog/__init__.py` (used by `main.py` and the quotation worker). The
+  layer contract of the modules is unchanged: `cad` (above `quotations`) holds the catalog job handler.
+
+### Endpoint
+`POST /api/v1/products/{product_id}/model` (any authenticated user). Body `{"configuration": {...}}` (extra fields give 422).
+The configuration is validated and normalized with the same service as `validate-configuration`; an invalid one is 422
+`VALIDATION_FAILED` with `details[].field = body.configuration.<parameter>`. Response 200:
+`{"glb_url", "poster_url", "expires_at", "parts": [{"name", "label"}]}` with presigned URLs (the PDF is never exposed).
+Errors: 404 `MODEL_NOT_AVAILABLE` (no such combination, no model of that template, or catalog disabled); 404 `NOT_FOUND`
+for an unknown, inactive or `COMPONENT` product (same as the other product endpoints); 503 `MODEL_SERVICE_UNAVAILABLE`
+when the bucket cannot be read. The exported OpenAPI is `openapi/openapi.json` (`uv run python -m scripts.export_openapi`);
+copy it to the frontend (`openapi/openapi.json`, then `npm run api:generate`).
+
+### Quotation flow (where it hooks in, and why)
+Decision point: the calculation (`quotations/calculation.py`, `_catalog_model`), exactly where it used to enqueue
+`GENERATE_CAD_PDF`. It is the only place that knows the product, the normalized configuration and the run, the change is one
+branch, and the job type, idempotency key (`cad:<quotation>:<run>`), states and email job stay as they were. No migration
+and no new job type.
+- Catalog off, or the manifest holds **no model of the product's template** (interior, drones for now): unchanged, the job
+  goes to the CAD worker (`worker_type = CAD`).
+- The manifest has models of the template but not this combination: the calculation fails with the new quotation
+  `failure_reason` **`MODEL_NOT_FOUND`** (permanent, no job is queued, stock is not touched). The frontend maps the code to
+  a Spanish message (`marketplace-frontend/src/lib/quotations/failure.ts`); the API never sends prose.
+- Found: `GENERATE_CAD_PDF` is queued with `worker_type = BACKEND` and `source = "catalog"` plus the PDF reference of the
+  manifest (version, path, size, SHA-256; versions are immutable). The CAD worker never claims it. The quotation worker runs
+  `modules/cad/catalog_flow.py`: it reads the PDF from the bucket (size and SHA-256 verified, `%PDF-` magic, `CAD_MAX_PDF_BYTES`),
+  stores it with `storage.store_pdf` (same random `temp_pdf_ref`), then in one transaction moves the quotation
+  `GENERATING_CAD` to `GENERATING_PDF` to `SENDING_EMAIL` and queues `SEND_QUOTATION_EMAIL` through the same helper as the
+  worker path. The bucket is never read inside a database transaction.
+- Retries: network, timeout, 5xx and throttling are retried with the job's backoff (3 attempts, 1 to 10 minutes). A SHA-256 or
+  size mismatch, a missing object, refused credentials or a bad PDF end the job at once; the quotation fails with
+  `CAD_GENERATION_FAILED` (`jobs.last_error` holds only the fixed code, such as `CATALOG_INTEGRITY`). A job that runs again after
+  a crash finds the quotation moved, drops its new copy and succeeds.
+- The calculation reads the manifest before its transaction (cached). A bucket outage with nothing cached makes the calculation
+  retry (it also affects products without models while the catalog is enabled).
+- Cleanup (`CLEANUP_TEMP_PDF` and the sweep) only deletes files of `CAD_TEMP_DIRECTORY`; it has no bucket access.
+- Quotation `failure_reason` added: `MODEL_NOT_FOUND`.
+
 ## Seed data
 ```bash
 uv run python -m scripts.seed
@@ -775,7 +840,7 @@ app/
   modules/                 authentication users products configuration materials production
                            quotations orders inventory cad notifications
                            (models.py; auth, users, products and configuration also have api, schemas, service, repository or domain)
-  infrastructure/          persistence (base, registry), job_queue (jobs model), email, inventor
+  infrastructure/          persistence (base, registry), job_queue (jobs model), email, inventor, catalog (S3 3D catalog)
   workers/                 quotation_worker.py, email_worker.py (more entry points in later tasks)
 migrations/                Alembic environment and revisions
 tests/
