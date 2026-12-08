@@ -33,7 +33,7 @@ TEST_ENV: dict[str, str] = {
 def test_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     """A complete valid environment, applied to ``os.environ``."""
     for key in list(os.environ):
-        if key in TEST_ENV or key.startswith(("EMAIL_", "CAD_", "SEED_")):
+        if key in TEST_ENV or key.startswith(("EMAIL_", "CAD_", "SEED_", "S3_", "CATALOG_")):
             monkeypatch.delenv(key, raising=False)
     for key, value in TEST_ENV.items():
         monkeypatch.setenv(key, value)
