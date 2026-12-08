@@ -36,7 +36,7 @@ from tests.catalog.conftest import catalog_parameters_of, default_configuration
 from tests.catalog.support import POINTER_PATH, Model, pdf_bytes, publish, sha256
 from tests.quotations.conftest import FakeClock, new_quotation
 
-EXTERIOR = "EXTERIOR_STUDY"
+EXTERIOR = "EXTERIOR_TABLE_3D"
 
 
 def exterior_model(session: Session, **overrides: object) -> Model:

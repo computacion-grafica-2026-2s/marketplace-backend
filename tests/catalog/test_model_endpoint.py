@@ -20,7 +20,7 @@ from tests.catalog.conftest import catalog_parameters_of, default_configuration
 from tests.catalog.support import OTHER_VERSION, POINTER_PATH, VERSION, Model, publish
 from tests.quotations.conftest import FakeClock, make_user, product_by_code
 
-EXTERIOR = "EXTERIOR_STUDY"
+EXTERIOR = "EXTERIOR_TABLE_3D"
 
 
 def url(session: Session, code: str = EXTERIOR) -> str:
@@ -85,7 +85,7 @@ def test_the_configuration_is_normalized_like_validate_configuration(
 def test_a_combination_without_model_is_404_model_not_available(
     session: Session, catalog_client: TestClient, headers: dict[str, str], published: Model
 ) -> None:
-    configuration = {**default_configuration(session, EXTERIOR), "roof_style": "pitched"}
+    configuration = {**default_configuration(session, EXTERIOR), "acabado": "acero"}
     response = catalog_client.post(url(session), json={"configuration": configuration}, headers=headers)
 
     assert response.status_code == 404
@@ -130,7 +130,7 @@ def test_it_requires_authentication(session: Session, catalog_client: TestClient
 @pytest.mark.parametrize(
     "body",
     [
-        {"configuration": {"roof_style": "round"}},  # not an option
+        {"configuration": {"acabado": "bronce"}},  # not an option
         {"configuration": {"wall_length": "abc"}},  # not a number
         {"configuration": {"wall_length": 99999}},  # out of range
         {"configuration": {"nope": 1}},  # unknown parameter
@@ -211,10 +211,10 @@ def test_logs_hold_no_presigned_url_or_configuration(
     with caplog.at_level(logging.DEBUG):
         ok = catalog_client.post(url(session), json={"configuration": configuration}, headers=headers)
         missing = catalog_client.post(
-            url(session), json={"configuration": {**configuration, "roof_style": "pitched"}}, headers=headers
+            url(session), json={"configuration": {**configuration, "acabado": "acero"}}, headers=headers
         )
     assert ok.status_code == 200 and missing.status_code == 404
-    for forbidden in ("bucket.invalid", "signature", "roof_style", "wall_length", ok.json()["glb_url"]):
+    for forbidden in ("bucket.invalid", "signature", "acabado", "wall_length", ok.json()["glb_url"]):
         assert forbidden not in caplog.text
 
 
