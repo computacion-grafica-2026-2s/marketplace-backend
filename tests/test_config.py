@@ -15,7 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 def test_valid_environment_loads(settings: Settings) -> None:
     assert settings.APP_ENV == "test"
-    assert settings.CORS_ALLOWED_ORIGINS == ["http://localhost:3000"]
+    assert settings.CORS_ALLOWED_ORIGINS == []
     assert settings.WORKING_DAYS == ["MON", "TUE", "WED", "THU", "FRI"]
     assert settings.QUOTATION_VALIDITY_DAYS == 7
     assert settings.DEFAULT_CURRENCY == "USD"
@@ -111,6 +111,68 @@ def test_csv_lists_are_split(monkeypatch: pytest.MonkeyPatch, test_env: dict[str
     loaded = Settings(_env_file=None)
     assert loaded.CORS_ALLOWED_ORIGINS == ["http://a.example", "http://b.example"]
     assert loaded.WORKING_DAYS == ["MON", "WED"]
+
+
+def test_cors_origins_are_optional_and_empty_by_default(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]
+) -> None:
+    assert "CORS_ALLOWED_ORIGINS" not in test_env
+    assert Settings(_env_file=None).CORS_ALLOWED_ORIGINS == []
+    for empty in ("", "  ", " , "):
+        monkeypatch.setenv("CORS_ALLOWED_ORIGINS", empty)
+        assert Settings(_env_file=None).CORS_ALLOWED_ORIGINS == []
+
+
+def test_an_empty_cors_list_allows_no_origin(test_env: dict[str, str]) -> None:
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    with TestClient(create_app(Settings(_env_file=None))) as client:
+        origin = {"Origin": "http://evil.example"}
+        simple = client.get("/api/v1/health", headers=origin)
+        assert simple.status_code == 200
+        assert "access-control-allow-origin" not in simple.headers
+        preflight = client.options(
+            "/api/v1/health", headers={**origin, "Access-Control-Request-Method": "GET"}
+        )
+        assert "access-control-allow-origin" not in preflight.headers
+
+
+def test_a_configured_origin_still_gets_cors_headers(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "http://localhost:3000")
+    with TestClient(create_app(Settings(_env_file=None))) as client:
+        allowed = client.get("/api/v1/health", headers={"Origin": "http://localhost:3000"})
+        assert allowed.headers["access-control-allow-origin"] == "http://localhost:3000"
+        other = client.get("/api/v1/health", headers={"Origin": "http://evil.example"})
+        assert "access-control-allow-origin" not in other.headers
+
+
+@pytest.mark.parametrize("module", ["app.workers.email_worker", "app.workers.quotation_worker"])
+def test_workers_start_without_cors_origins(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str], module: str
+) -> None:
+    """Both workers validate the same settings: with CORS_ALLOWED_ORIGINS unset they get past loading them."""
+    import importlib
+
+    class Reached(Exception):
+        pass
+
+    def stop(*_args: object, **_kwargs: object) -> None:
+        raise Reached
+
+    worker = importlib.import_module(module)
+    get_settings.cache_clear()
+    monkeypatch.setattr(worker, "configure_logging", stop)
+    with pytest.raises(Reached):
+        worker.main()
+    get_settings.cache_clear()
 
 
 @pytest.mark.parametrize("name", sorted(set(TEST_ENV)))

@@ -20,7 +20,6 @@ TEST_ENV: dict[str, str] = {
     "APP_ENV": "test",
     "APP_SECRET_KEY": "test-secret-not-for-production-use-only",
     "APP_BASE_URL": "http://localhost:3000",
-    "CORS_ALLOWED_ORIGINS": "http://localhost:3000",
     "DATABASE_URL": "postgresql+psycopg://user:pw@127.0.0.1:1/none",
     "EMAIL_HOST": "localhost",
     "EMAIL_PORT": "1025",
@@ -33,7 +32,11 @@ TEST_ENV: dict[str, str] = {
 def test_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     """A complete valid environment, applied to ``os.environ``."""
     for key in list(os.environ):
-        if key in TEST_ENV or key.startswith(("EMAIL_", "CAD_", "SEED_", "S3_", "CATALOG_", "TEMP_PDF_")):
+        if (
+            key in TEST_ENV
+            or key == "CORS_ALLOWED_ORIGINS"
+            or key.startswith(("EMAIL_", "CAD_", "SEED_", "S3_", "CATALOG_", "TEMP_PDF_"))
+        ):
             monkeypatch.delenv(key, raising=False)
     for key, value in TEST_ENV.items():
         monkeypatch.setenv(key, value)
