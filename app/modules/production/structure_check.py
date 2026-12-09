@@ -9,8 +9,12 @@ product also changes the products built from it) the check runs:
 
 1. ``validate_product`` (V1 to V8: self edges, orphan and cross-product edges, component cycles V7, formula
    syntax and unknown parameters V8 for SELLABLE products, operation cycles V2 and the terminal rule V5).
+   The known names are the numeric and boolean parameters plus one boolean per ENUM option
+   (``p.<parameter>_<option>``, see ``formula.enum_flag_name``). Before that, a SELLABLE product whose
+   parameters would define the same formula name twice is refused (``ENUM_FLAG_COLLISION``).
 2. For SELLABLE products, a TEST EVALUATION: the product is expanded with a test configuration (the default
-   value of each parameter, else its minimum, else 1; false for a boolean without default) and a transport
+   value of each parameter, else its minimum, else 1; false for a boolean without default; for an ENUM,
+   true for the default option, else the first) and a transport
    duration of 1 day, every material quantity formula is evaluated, and the expanded graph is validated.
    Nothing from the test is stored.
 
@@ -37,7 +41,12 @@ from app.modules.production.domain.errors import (
     ValidationIssue,
 )
 from app.modules.production.domain.expansion import expand_product, validate_expanded, validate_product
-from app.modules.production.domain.formula import parse_condition, parse_quantity
+from app.modules.production.domain.formula import (
+    enum_flags,
+    find_flag_collisions,
+    parse_condition,
+    parse_quantity,
+)
 from app.modules.production.models import OperationMaterial, ProductComponent, ProductionOperation
 from app.modules.production.repository import ProductionRepository
 from app.modules.products.models import Product, ProductParameter
@@ -75,12 +84,52 @@ def products_reaching(session: Session, product_ids: Iterable[uuid.UUID]) -> set
     return result
 
 
+COLLISION_FIELD = "ENUM_FLAG_COLLISION"
+
+
+def enum_options(rows: Iterable[ProductParameter]) -> dict[str, tuple[str, ...]]:
+    """The option values of every ENUM parameter, by parameter name."""
+    return {
+        row.name: tuple(option["value"] for option in row.options or [])
+        for row in rows
+        if row.data_type == "ENUM"
+    }
+
+
+def formula_parameter_names(rows: Iterable[ProductParameter]) -> frozenset[str]:
+    """The names a formula may read as ``p.<name>``: numbers and booleans by name, and one boolean per ENUM
+    option (``<parameter>_<option>``). The ENUM parameter itself is not a formula value."""
+    rows = list(rows)
+    names = {row.name for row in rows if row.data_type != "ENUM"}
+    for name, options in enum_options(rows).items():
+        names.update(enum_flags(name, options, None))
+    return frozenset(names)
+
+
+def flag_collision_details(product_code: str, rows: Iterable[ProductParameter]) -> list[ErrorDetail]:
+    """One finding for every formula name that two parameters or options would both define."""
+    rows = list(rows)
+    collisions = find_flag_collisions(enum_options(rows), (r.name for r in rows if r.data_type != "ENUM"))
+    return [
+        ErrorDetail(
+            field=COLLISION_FIELD,
+            issue=f"{product_code}: formula name 'p.{name}' is defined by {' and '.join(sources)}",
+        )
+        for name, sources in sorted(collisions.items())
+    ]
+
+
 def evaluation_parameters(rows: Iterable[ProductParameter]) -> dict[str, Decimal | bool]:
-    """The parameter values used by the test evaluation (see the module docstring). ENUM values are not
-    formula inputs, exactly as in the real calculation."""
+    """The parameter values used by the test evaluation (see the module docstring). Each ENUM option is a
+    boolean, true for the default option (the first one when there is no valid default), as in the real
+    calculation."""
     params: dict[str, Decimal | bool] = {}
     for row in rows:
-        if row.data_type == "BOOLEAN":
+        if row.data_type == "ENUM":
+            options = tuple(option["value"] for option in row.options or [])
+            chosen = row.default_value if row.default_value in options else (options[0] if options else None)
+            params.update(enum_flags(row.name, options, chosen))
+        elif row.data_type == "BOOLEAN":
             params[row.name] = row.default_value if isinstance(row.default_value, bool) else False
         elif row.data_type in ("NUMBER", "INTEGER"):
             value: Decimal | None = None
@@ -106,7 +155,11 @@ def check_root(session: Session, product: Product) -> list[ErrorDetail]:
     root_id = str(product.id)
     rows = list(session.scalars(select(ProductParameter).where(ProductParameter.product_id == product.id)))
     sellable = product.product_type == SELLABLE
-    names = frozenset(row.name for row in rows) if sellable else None
+    if sellable:
+        collisions = flag_collision_details(product.code, rows)
+        if collisions:
+            return collisions
+    names = formula_parameter_names(rows) if sellable else None
     issues = [i for i in validate_product(catalog, root_id, names) if not i.is_warning]
     if sellable and not product.is_active:
         issues = [i for i in issues if i.code not in _TERMINAL_CODES]
@@ -136,6 +189,21 @@ def check_root(session: Session, product: Product) -> list[ErrorDetail]:
     return [_issue_detail(product.code, i) for i in findings]
 
 
+def validate_parameter_names(session: Session, product: Product) -> None:
+    """Raises ``InvalidProductStructureError`` when a SELLABLE product would define a formula name twice.
+
+    Only the names are checked: adding a parameter cannot break a formula, so the rest of the structure (which
+    can be a draft in progress) is not validated here.
+    """
+    if product.product_type != SELLABLE:
+        return
+    session.flush()
+    rows = list(session.scalars(select(ProductParameter).where(ProductParameter.product_id == product.id)))
+    details = flag_collision_details(product.code, rows)
+    if details:
+        raise InvalidProductStructureError(details)
+
+
 def validate_products(session: Session, product_ids: Iterable[uuid.UUID]) -> None:
     """Flush, then validate the products and what is built from them (``InvalidProductStructureError``)."""
     session.flush()
@@ -158,6 +226,18 @@ def formula_parameters(source: str, *, is_condition: bool) -> frozenset[str]:
     return frozenset(parsed.parameters)
 
 
+def _reference_names(session: Session, product_id: uuid.UUID, name: str) -> frozenset[str]:
+    """The formula names that read parameter ``name``: itself, or each option boolean of an ENUM."""
+    row = session.scalar(
+        select(ProductParameter).where(
+            ProductParameter.product_id == product_id, ProductParameter.name == name
+        )
+    )
+    if row is not None and row.data_type == "ENUM":
+        return frozenset(enum_flags(name, enum_options([row])[name], None))
+    return frozenset({name})
+
+
 def parameter_references(session: Session, product_id: uuid.UUID, name: str) -> list[str]:
     """Where an ACTIVE formula or condition reads ``p.<name>`` for a configuration of ``product_id``.
 
@@ -165,6 +245,7 @@ def parameter_references(session: Session, product_id: uuid.UUID, name: str) -> 
     every product reachable through active components (their formulas are evaluated with the root's
     parameters). Returns short human-readable locations, empty when nothing references the name.
     """
+    names = _reference_names(session, product_id, name)
     seen: set[uuid.UUID] = set()
     frontier = [product_id]
     found: list[str] = []
@@ -179,7 +260,7 @@ def parameter_references(session: Session, product_id: uuid.UUID, name: str) -> 
         ):
             if not component.is_active:
                 continue
-            if name in formula_parameters(component.quantity_formula, is_condition=False):
+            if names & formula_parameters(component.quantity_formula, is_condition=False):
                 found.append(f"{code}: quantity formula of component {component.name}")
             if component.component_product_id is not None:
                 frontier.append(component.component_product_id)
@@ -188,12 +269,12 @@ def parameter_references(session: Session, product_id: uuid.UUID, name: str) -> 
         ):
             if not operation.is_active:
                 continue
-            if operation.condition_expr and name in formula_parameters(
+            if operation.condition_expr and names & formula_parameters(
                 operation.condition_expr, is_condition=True
             ):
                 found.append(f"{code}: condition of operation {operation.name}")
             for material in _operation_materials(session, operation.id):
-                if name in formula_parameters(material, is_condition=False):
+                if names & formula_parameters(material, is_condition=False):
                     found.append(f"{code}: material formula of operation {operation.name}")
     return sorted(set(found))
 

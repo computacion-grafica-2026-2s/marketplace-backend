@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -48,6 +48,7 @@ from app.modules.configuration import service as configuration_service
 from app.modules.configuration.domain import CadMappingError
 from app.modules.materials import service as materials_service
 from app.modules.production.domain.errors import DagValidationError, FormulaError, PlanningDataError
+from app.modules.production.domain.formula import enum_flags, find_flag_collisions
 from app.modules.production.domain.model import EstimateStatus, OperationType
 from app.modules.production.domain.planning import PlanningResult, plan_quotation
 from app.modules.production.domain.working_calendar import WorkingCalendar
@@ -201,6 +202,33 @@ def _calendar(ctx: WorkflowContext) -> WorkingCalendar:
     return WorkingCalendar(frozenset(WEEKDAY_CODES.index(code) for code in ctx.settings.WORKING_DAYS))
 
 
+def formula_parameters(
+    definitions: Sequence[configuration_domain.ParameterDefinition],
+    normalized: Mapping[str, configuration_domain.NormalizedValue],
+) -> dict[str, Decimal | bool]:
+    """The values a formula can read: numbers and booleans by name, and one boolean per ENUM option.
+
+    ``p.<parameter>_<option>`` is true for the chosen option and false for the others (an ENUM that was left
+    out gives all false). The ENUM parameter itself is not a value. A name defined twice is a data error.
+    """
+    params: dict[str, Decimal | bool] = {
+        name: value for name, value in normalized.items() if isinstance(value, Decimal | bool)
+    }
+    enum_options = {
+        d.name: d.options or () for d in definitions if d.data_type == configuration_domain.DATA_ENUM
+    }
+    collisions = find_flag_collisions(enum_options, params)
+    if collisions:
+        name, sources = next(iter(sorted(collisions.items())))
+        raise CalculationDataError(
+            REASON_PLANNING_DATA, f"ENUM_FLAG_COLLISION: 'p.{name}' is defined by {' and '.join(sources)}"
+        )
+    for parameter, options in enum_options.items():
+        selected = normalized.get(parameter)
+        params.update(enum_flags(parameter, options, selected if isinstance(selected, str) else None))
+    return params
+
+
 def _calculate_and_write(
     ctx: WorkflowContext, session: Session, quotation_id: uuid.UUID, run: int, manifest: Manifest | None
 ) -> dict[str, Any]:
@@ -216,9 +244,7 @@ def _calculate_and_write(
         raise CalculationDataError(REASON_PLANNING_DATA, "PRODUCT_NOT_FOUND: the product no longer exists")
     product, definitions = loaded
     normalized = configuration_domain.configuration_from_json(quotation.configuration, definitions)
-    params: dict[str, Decimal | bool] = {
-        name: value for name, value in normalized.items() if isinstance(value, Decimal | bool)
-    }
+    params = formula_parameters(definitions, normalized)
 
     repository = ProductionRepository(session)
     catalog = repository.load_catalog(quotation.product_id)
