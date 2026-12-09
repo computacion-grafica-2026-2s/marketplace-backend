@@ -262,6 +262,8 @@ def test_retired_products_are_forced_inactive_even_if_reactivated(empty_db: URL)
                 description="d",
                 category="C",
                 product_type="SELLABLE",
+                inventor_template_id="music-box",
+                inventor_template_version="v1",
                 is_active=True,
             )
         )
