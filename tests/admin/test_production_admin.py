@@ -594,13 +594,27 @@ def test_missing_or_extra_terminal_is_refused_for_an_active_sellable_product(
     )
     assert_refused(response, session, before, "BAD_TERMINAL")
 
-    # removing the dependency leaves two terminals
-    edge = study["dependencies"][-1]
-    response = client.delete(f"{ADMIN}/operation-dependencies/{edge['id']}", headers=admin_headers)
-    assert_refused(response, session, before, "BAD_TERMINAL")
+    # The dependency list has no defined order (random UUIDs), so the edges are chosen by their shape.
+    # Removing the only outgoing dependency of an operation turns that operation into a second terminal.
+    outgoing: dict[str, int] = {}
+    for dep in study["dependencies"]:
+        outgoing[dep["predecessor_operation_id"]] = outgoing.get(dep["predecessor_operation_id"], 0) + 1
+    sole_exits = [d for d in study["dependencies"] if outgoing[d["predecessor_operation_id"]] == 1]
+    assert sole_exits, "the template needs an operation with a single outgoing dependency"
+    for edge in sole_exits:
+        response = client.delete(f"{ADMIN}/operation-dependencies/{edge['id']}", headers=admin_headers)
+        assert_refused(response, session, before, "BAD_TERMINAL")
 
     # nothing is left of the attempts
     assert len(structure(client, admin_headers, study_id)["operations"]) == len(study["operations"])
+    assert len(structure(client, admin_headers, study_id)["dependencies"]) == len(study["dependencies"])
+
+    # negative check: removing a dependency whose predecessor keeps another outgoing dependency leaves the
+    # terminals unchanged, so the write is accepted
+    redundant = [d for d in study["dependencies"] if outgoing[d["predecessor_operation_id"]] > 1]
+    assert redundant, "the template needs an operation with several outgoing dependencies"
+    response = client.delete(f"{ADMIN}/operation-dependencies/{redundant[0]['id']}", headers=admin_headers)
+    assert response.status_code == 204, response.text
 
 
 def test_inactive_draft_may_be_incomplete_but_activation_is_validated(
