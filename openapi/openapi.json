@@ -4095,7 +4095,8 @@
                 "type": "null"
               }
             ],
-            "title": "Failure Reason"
+            "title": "Failure Reason",
+            "description": "Stable code of why the quotation failed (null when it did not). Calculation: MATERIAL_PRICE_MISSING, INVALID_FORMULA, INVALID_PRODUCT_STRUCTURE, PLANNING_DATA_INVALID, CURRENCY_MISMATCH, DURATION_UNKNOWN, CAD_MAPPING_INVALID, ESTIMATE_UNAVAILABLE, CALCULATION_FAILED. 3D catalog: MODEL_NOT_FOUND, CATALOG_NOT_PUBLISHED, CATALOG_ACCESS_DENIED, CATALOG_MISCONFIGURED, CATALOG_MANIFEST_INVALID. PDF: CAD_GENERATION_FAILED, CAD_PAYLOAD_INVALID, CAD_<category>."
           },
           "created_at": {
             "type": "string",
@@ -4313,7 +4314,8 @@
                 "type": "null"
               }
             ],
-            "title": "Failure Reason"
+            "title": "Failure Reason",
+            "description": "Stable code of why the quotation failed (null when it did not). Calculation: MATERIAL_PRICE_MISSING, INVALID_FORMULA, INVALID_PRODUCT_STRUCTURE, PLANNING_DATA_INVALID, CURRENCY_MISMATCH, DURATION_UNKNOWN, CAD_MAPPING_INVALID, ESTIMATE_UNAVAILABLE, CALCULATION_FAILED. 3D catalog: MODEL_NOT_FOUND, CATALOG_NOT_PUBLISHED, CATALOG_ACCESS_DENIED, CATALOG_MISCONFIGURED, CATALOG_MANIFEST_INVALID. PDF: CAD_GENERATION_FAILED, CAD_PAYLOAD_INVALID, CAD_<category>."
           },
           "created_at": {
             "type": "string",
@@ -7501,7 +7503,8 @@
                 "type": "null"
               }
             ],
-            "title": "Failure Reason"
+            "title": "Failure Reason",
+            "description": "Stable code of why the quotation failed (null when it did not). Calculation: MATERIAL_PRICE_MISSING, INVALID_FORMULA, INVALID_PRODUCT_STRUCTURE, PLANNING_DATA_INVALID, CURRENCY_MISMATCH, DURATION_UNKNOWN, CAD_MAPPING_INVALID, ESTIMATE_UNAVAILABLE, CALCULATION_FAILED. 3D catalog: MODEL_NOT_FOUND, CATALOG_NOT_PUBLISHED, CATALOG_ACCESS_DENIED, CATALOG_MISCONFIGURED, CATALOG_MANIFEST_INVALID. PDF: CAD_GENERATION_FAILED, CAD_PAYLOAD_INVALID, CAD_<category>."
           },
           "expires_at": {
             "type": "string",

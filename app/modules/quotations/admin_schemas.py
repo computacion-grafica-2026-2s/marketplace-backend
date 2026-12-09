@@ -12,7 +12,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.modules.quotations.schemas import Money, QuotationStatusValue
+from app.modules.quotations.schemas import FAILURE_REASON_DESCRIPTION, Money, QuotationStatusValue
 
 
 class AdminQuotationItem(BaseModel):
@@ -27,7 +27,7 @@ class AdminQuotationItem(BaseModel):
     total_price: Money | None
     estimated_delivery_date: date | None
     destination_country_code: str
-    failure_reason: str | None
+    failure_reason: str | None = Field(default=..., description=FAILURE_REASON_DESCRIPTION)
     created_at: datetime
     updated_at: datetime
     expires_at: datetime

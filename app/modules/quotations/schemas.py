@@ -70,11 +70,20 @@ class QuotationCreate(BaseModel):
     destination: DestinationInput
 
 
+FAILURE_REASON_DESCRIPTION = (
+    "Stable code of why the quotation failed (null when it did not). Calculation: MATERIAL_PRICE_MISSING, "
+    "INVALID_FORMULA, INVALID_PRODUCT_STRUCTURE, PLANNING_DATA_INVALID, CURRENCY_MISMATCH, DURATION_UNKNOWN, "
+    "CAD_MAPPING_INVALID, ESTIMATE_UNAVAILABLE, CALCULATION_FAILED. 3D catalog: MODEL_NOT_FOUND, "
+    "CATALOG_NOT_PUBLISHED, CATALOG_ACCESS_DENIED, CATALOG_MISCONFIGURED, CATALOG_MANIFEST_INVALID. "
+    "PDF: CAD_GENERATION_FAILED, CAD_PAYLOAD_INVALID, CAD_<category>."
+)
+
+
 class QuotationStatusResponse(BaseModel):
     id: uuid.UUID
     status: QuotationStatusValue
     progress_step: int | None
-    failure_reason: str | None
+    failure_reason: str | None = Field(default=..., description=FAILURE_REASON_DESCRIPTION)
     expires_at: datetime
     updated_at: datetime
 
