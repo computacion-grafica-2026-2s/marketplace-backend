@@ -83,5 +83,23 @@
     </td>
   </tr>
 </table>
+<h2 style="{{ h2 }}">Cómo ver el modelo 3D</h2>
+<ol style="margin: 0; padding-left: 20px; font-size: 14px; color: #374151;">
+  <li style="padding-bottom: 4px;">Abre el PDF con <strong>Adobe Acrobat Reader</strong> en un computador. No funciona en el navegador ni en el celular: allí solo verás una imagen.</li>
+  <li style="padding-bottom: 4px;">Si aparece una barra amarilla, pulsa <strong>Opciones</strong> y luego <strong>Confiar en este documento una vez</strong> (o <strong>siempre</strong>).</li>
+{% if c.viewer_url %}
+  <li>¿No tienes Acrobat? Mira el modelo en el navegador con el botón de abajo.</li>
+{% endif %}
+</ol>
+{% if c.viewer_url %}
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 16px 0 8px 0;">
+  <tr>
+    <td align="center" bgcolor="#374151" style="border-radius: 6px;">
+      <a href="{{ c.viewer_url }}" style="display: inline-block; padding: 11px 24px; font-family: Arial, Helvetica, sans-serif; font-size: 14px; font-weight: bold; color: #ffffff; text-decoration: none; border-radius: 6px;">Ver el modelo en el navegador</a>
+    </td>
+  </tr>
+</table>
+<p style="margin: 0; font-size: 13px; color: #6b7280;">Esa página requiere iniciar sesión con tu cuenta.</p>
+{% endif %}
 {% endblock %}
 {% block footer %}Recibes este correo porque solicitaste una cotización en {{ c.brand }}. Si no fuiste tú, ignóralo: no se creará ningún pedido.{% endblock %}

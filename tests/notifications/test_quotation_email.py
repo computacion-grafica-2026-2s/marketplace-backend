@@ -68,6 +68,10 @@ def test_happy_path_sends_one_email_with_the_pdf_and_a_matching_token(
     assert live.used_at is None
     assert f"http://localhost:3000/confirm/{raw}" in message.text_body
     assert f'href="http://localhost:3000/confirm/{raw}"' in message.html_body
+    viewer = f"http://localhost:3000/quotations/{prepared.quotation_id}"
+    assert viewer in message.text_body and f'href="{viewer}"' in message.html_body
+    assert raw not in viewer  # the viewer link never carries the confirmation token
+    assert "Cómo ver el modelo 3D" in message.html_body and "Adobe Acrobat Reader" in message.text_body
     assert len(tokens_of(session, prepared.quotation_id)) == 1
 
     # email_logs, quotation and the cleanup job

@@ -327,6 +327,7 @@ def send_quotation_email(deps: EmailDependencies, job: ClaimedJob) -> dict[str, 
     data = replace(
         loaded.email_input,
         confirm_url=confirm_link(str(settings.APP_BASE_URL), raw_token),
+        viewer_url=f"{str(settings.APP_BASE_URL).rstrip('/')}/quotations/{quotation_id}",
         delivery_mode=mode,
         download_url=download_url,
         download_expires_at=download_expires,

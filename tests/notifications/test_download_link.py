@@ -79,6 +79,9 @@ def test_an_oversized_pdf_is_sent_as_a_download_link(
     (message,) = sender.sent
     assert message.attachments == ()
     assert "demasiado grande para adjuntarlo" in message.text_body and "Descargar el PDF" in message.html_body
+    viewer = f"http://localhost:3000/quotations/{prepared.quotation_id}"
+    assert viewer in message.text_body and f'href="{viewer}"' in message.html_body
+    assert "Cómo ver el modelo 3D" in message.html_body and "Adobe Acrobat Reader" in message.text_body
     path = link_path(sender)
     expires = int(re.search(r"expires=(\d+)", path).group(1))  # type: ignore[union-attr]
     assert expires == int((clock() + timedelta(minutes=60)).timestamp())
