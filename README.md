@@ -247,7 +247,10 @@ and no new job type.
   bucket (contract section 2): deleting the version of a quotation in flight makes its job fail with `CATALOG_OBJECT_NOT_FOUND`.
 - A COMMIT that raises in the PDF step has an unknown outcome: the temporary copy is kept (the email job may point at it),
   the job retries, and the hourly cleanup removes an unused copy. Only a failure before the COMMIT deletes the copy.
-- Cleanup (`CLEANUP_TEMP_PDF` and the sweep) only deletes files of `CAD_TEMP_DIRECTORY`; it has no bucket access.
+- Cleanup (`CLEANUP_TEMP_PDF` and the sweep) only deletes temporary copies: files of `CAD_TEMP_DIRECTORY`, or with `TEMP_PDF_STORE=s3`
+  objects named `<32 hex>.pdf` directly under `TEMP_PDF_S3_PREFIX` (never under `catalog/`). It never deletes a catalog object.
+- With `TEMP_PDF_STORE=s3` the copy is made with `CopyObject` and verified by reading it back (see "Temporary PDF storage"); the catalog key
+  then also needs write access to the temporary prefix.
 - Quotation `failure_reason` added: `MODEL_NOT_FOUND`.
 
 ## 3D catalog domain
@@ -541,7 +544,7 @@ transport price, listed as `transport_price` under `unconfigured`). A missing ma
 
 The CAD worker (mock or real Inventor, task C1) talks to the backend through the internal HTTP API, not through the
 database. Specification: `docs/phase3/03-cad-and-email-contracts.md` and `docs/phase3/04-reliability-and-security-policy.md`.
-Code: `app/modules/cad/` (`api.py`, `service.py`, `storage.py`, `cleanup.py`, `contract.py`, `contract/*.schema.json`).
+Code: `app/modules/cad/` (`api.py`, `service.py`, `storage.py` (re-export), `cleanup.py`, `contract.py`, `contract/*.schema.json`).
 
 ### Access
 
@@ -604,7 +607,66 @@ Idempotency (key: job id):
 Limit: a duplicate failure of attempt 1 that arrives AFTER attempt 2 was claimed cannot be told apart from a result of attempt 2 (the
 result has no attempt number); it would be applied to attempt 2. Workers should not resend a result after a successful 200.
 
-### Temporary PDF storage (`app/modules/cad/storage.py`)
+### Temporary PDF storage (`app/infrastructure/pdf_store/`)
+The PDF waits here between the CAD worker (or the catalog copy) and the email worker, the signed download and the cleanup. All users go
+through one port, `TempPdfStore` (`put`, `read`, `delete`, `sweep`, `is_valid_ref`), chosen by `TEMP_PDF_STORE`:
+
+| `TEMP_PDF_STORE` | Where the PDF lives | Services |
+|---|---|---|
+| `directory` (default) | `CAD_TEMP_DIRECTORY` | The backend, the quotation worker and the email worker must share that directory (the `cad-temp` volume of Docker Compose) |
+| `s3` | `TEMP_PDF_S3_PREFIX` (default `tmp/`) of the private bucket | **No shared disk.** Backend and workers can be separate services (Railway) that only share the bucket |
+
+`directory` is unchanged. The code that was in `app/modules/cad/storage.py` now lives in `app/infrastructure/pdf_store/directory.py`
+(`storage.py` re-exports it). Modules depend on the port; only the entry points (`app/main.py`, both workers) call `build_pdf_store(settings)`.
+
+#### The S3 store (`TEMP_PDF_STORE=s3`)
+- **Settings.** Needs all five `S3_*` values (the startup error names each missing variable, never a value). The bucket is `S3_BUCKET`, or
+  `TEMP_PDF_S3_BUCKET` when set (same endpoint and key; useful to keep scratch files out of the catalog bucket). `TEMP_PDF_S3_PREFIX` must end
+  with `/`, may use letters, digits, `.`, `_`, `-` and `/`, and may not be inside `catalog/`. `CATALOG_ENABLED` is independent: a deployment may
+  use the S3 store without the catalog. `.env.example` lists the three new variables.
+- **Names and references.** The object key is `<prefix><secrets.token_hex(16)>.pdf`, generated here. A reference is checked against
+  `^[a-f0-9]{32}\.pdf$` before every read or delete, so `../x`, a path, a wildcard or another object's key never reaches the bucket.
+- **Atomic write.** One `PutObject` (or one `CopyObject`): S3 shows an object only when it is complete, so a reader never sees a partial PDF. No
+  temporary names exist. The object carries `Content-Type: application/pdf` and a `sha256` metadata entry; no ACL is ever sent.
+- **Read.** At most `CAD_MAX_PDF_BYTES + 1` bytes; a larger object, or one whose SHA-256 differs from the recorded one, reads as missing.
+  `NoSuchKey` is `None`. The email worker still verifies the job's own `pdf_sha256` as before. Any other S3 error raises a
+  `PdfStoreError` (see below) instead of looking like a missing PDF: an outage retries the email job, it does not fail the quotation.
+- **Delete.** Idempotent (`False` when the object was not there; the store lists the exact key first, because `DeleteObject` succeeds for a missing key).
+- **Orphan sweep.** `LastModified` against `CAD_PDF_RETENTION_HOURS`. Lists only the prefix, paginated (`ContinuationToken`, up to 1,000 keys per
+  page), and considers only names that match the reference pattern directly under the prefix. Nested keys, other names and everything outside
+  the prefix (the catalog included) are ignored.
+- **Catalog copy.** The catalog flow asks the store to copy the manifest's PDF with `CopyObject` (inside the provider, `MetadataDirective=REPLACE`
+  so the copy carries its own content type and hash), then reads the copy back and verifies size, SHA-256 and the `%PDF-` magic bytes before the
+  reference exists. A copy that fails the check is deleted and the job fails without retry (`CATALOG_INTEGRITY`). If the server cannot copy
+  (`NotImplemented`, `InvalidRequest`, `InvalidArgument`, HTTP 501) the object is downloaded, verified and uploaded instead. The store only
+  reads sources whose path starts with `catalog/` and has no `..` or empty segment. The original is never modified or deleted.
+  With `directory` the flow is as before (read from the bucket, verify, write to the directory).
+- **Errors** (fixed messages, never provider text, keys, URLs or bucket names; the classifier is the catalog's): `TEMP_PDF_UNAVAILABLE`
+  (network, timeout, 5xx, throttling: retryable), `TEMP_PDF_ACCESS_DENIED` (refused key or a key that cannot write: not retryable) and
+  `TEMP_PDF_MISCONFIGURED` (`NoSuchBucket` or another 404 that is not `NoSuchKey`: not retryable). A catalog job ends in `CAD_GENERATION_FAILED`
+  with that code in `jobs.last_error` after a non-retryable one; a retryable one keeps the job backoff. The CAD upload and the signed download
+  answer 503 with the same code. An S3 outage while the email worker reads the PDF retries the job; a non-retryable store error fails the
+  quotation with `EMAIL_PDF_MISSING`. boto3 and botocore log at WARNING, so no request URL reaches a log.
+- **Privacy.** The PDFs hold the customer's configuration. The bucket must be private (the MinIO test checks that anonymous reads get 403). No
+  public or presigned URL is ever produced for these objects. The signed download link points at this backend, which reads the object and
+  returns the bytes; the client never gets a bucket URL.
+- **Permissions.** Unlike the catalog (read-only), the key of the backend and of both workers needs `PutObject`, `GetObject`, `DeleteObject`,
+  `ListBucket` on the prefix and `CopyObject` (read on `catalog/`, write on the temporary prefix). A read-only key makes every quotation
+  fail with `TEMP_PDF_ACCESS_DENIED`.
+- **Cost.** Per quotation: 1 copy (or put), 1 read-back (catalog path only), 1 read by the email worker, 1 list and 1 delete (cleanup), plus one
+  list per hour for the sweep (more pages only above 1,000 temporary objects). A download link adds one read per click. Add a bucket
+  lifecycle rule that expires `tmp/` after 2 days as a second safety net.
+- **Import contract.** `app.infrastructure.pdf_store` joins `app.infrastructure.catalog` in "Infrastructure packages know no feature module",
+  and `app.infrastructure.pdf_store.s3` joins `app.infrastructure.catalog.s3` in the S3 contract (neither `app.core`, `app.modules`, the job
+  queue nor the email package may import them or boto3).
+- **Tests.** `tests/pdf_store/` (fake S3 client, no network, with PostgreSQL for the flow tests) and `tests/integration/test_minio_pdf_store.py`
+  (real MinIO, marked `integration`, excluded by default: `uv run pytest -m integration tests/integration`, see the module docstring for the `docker run`).
+
+#### Deploying without a shared disk (Railway)
+Set `TEMP_PDF_STORE=s3`, `TEMP_PDF_S3_PREFIX=tmp/` and the five `S3_*` values on the backend, the `quotation_worker` and the `email_worker`.
+`CAD_TEMP_DIRECTORY` and the `cad-temp` volume are then not used and nothing needs mounting. The three services must point at the same bucket and prefix.
+
+#### The directory store (`TEMP_PDF_STORE=directory`, `app/infrastructure/pdf_store/directory.py`)
 
 - Directory `CAD_TEMP_DIRECTORY` (created with mode 0700 when missing). Never served over HTTP, never in a public path.
 - `store_pdf(directory, content)` returns the reference: `secrets.token_hex(16)` + `.pdf`, matching `^[a-f0-9]{32}\.pdf$`. File mode 0600 (set
@@ -631,7 +693,10 @@ The email worker (B7, see "Email") enqueues the per-file job after the provider 
 | `CAD_WORKER_API_KEY` | required | Worker bearer credential (at least 32 characters and not `replace_me` in production) |
 | `CAD_JOB_LOCK_TIMEOUT_SECONDS` | `1800` | A `PROCESSING` CAD job without heartbeat longer than this returns to `PENDING` |
 | `CAD_MAX_PDF_BYTES` | `10485760` | Largest accepted PDF (413 above) |
-| `CAD_TEMP_DIRECTORY` | `/var/lib/marketplace/tmp` | Where PDFs are stored |
+| `TEMP_PDF_STORE` | `directory` | `directory` or `s3` (see "Temporary PDF storage"). `s3` makes the five `S3_*` values required |
+| `TEMP_PDF_S3_PREFIX` | `tmp/` | Key prefix of the temporary PDFs with `s3` (ends with `/`, never inside `catalog/`) |
+| `TEMP_PDF_S3_BUCKET` | empty | Optional separate bucket for the temporary PDFs (same endpoint and key); empty uses `S3_BUCKET` |
+| `CAD_TEMP_DIRECTORY` | `/var/lib/marketplace/tmp` | Where PDFs are stored with `TEMP_PDF_STORE=directory` |
 | `CAD_PDF_RETENTION_HOURS` | `24` | `pdf_retention_until` of the email job and the age limit of the sweep |
 | `CAD_CONTRACT_VERSION` | `1.0` | Version written into new CAD job payloads (`MAJOR.MINOR`) |
 
