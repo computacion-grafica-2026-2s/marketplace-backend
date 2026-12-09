@@ -243,6 +243,25 @@ and no new job type.
 - Cleanup (`CLEANUP_TEMP_PDF` and the sweep) only deletes files of `CAD_TEMP_DIRECTORY`; it has no bucket access.
 - Quotation `failure_reason` added: `MODEL_NOT_FOUND`.
 
+## 3D catalog domain
+
+`scripts/catalog_domain.py` prints the domain of the three templates with models (`music-box`, `exterior-study`,
+`interior-study`: group, ENUM values in order, number of combinations). `tests/fixtures/catalog_domains.json` is a **copy**
+of that output, and `tests/test_catalog_domain.py` fails when the two differ. The cad-worker repository keeps the same copy
+(`tools/catalog-builder/tests/fixtures/catalog_domains.json`, task T4c) and compares it with what its generators declare.
+The two repositories do not read each other, so the copies are kept equal by hand:
+
+1. Change the seed (`scripts/seed.py`: a value, a parameter, a template) and the generator in cad-worker together; the
+   contract (`CONTRATO_CATALOGO_3D.md`, section 4) is the tie-breaker when they disagree.
+2. In this repo: `uv run python -m scripts.catalog_domain > tests/fixtures/catalog_domains.json`, then
+   `uv run pytest tests/test_catalog_domain.py`.
+3. Copy that file over `tools/catalog-builder/tests/fixtures/catalog_domains.json` in cad-worker (same keys, same order;
+   compare with `diff` or `jq -S . a.json | diff - <(jq -S . b.json)`) and run `check-domain` and its tests there.
+4. Open one PR in each repository and merge them together. Rebuild the catalog (cad-worker) before the seed reaches an
+   environment, or its quotations fail with `MODEL_NOT_FOUND` (a template with models and a combination without).
+5. A new ENUM value also needs an operation or formula that reads it (`p.<parameter>_<option>`), or its price will not
+   change: the seed tests quote every combination, but they do not know what the business wants.
+
 ## Seed data
 ```bash
 uv run python -m scripts.seed
@@ -250,14 +269,14 @@ uv run python -m scripts.seed
 Needs the normal settings (at least `DATABASE_URL`) and an up-to-date schema. Idempotent: rows are upserted
 by `code` (products), `(product, name)` (parameters, components) or email (admin), and a second run creates
 nothing. A product row that exists is reset to the seed values; rows not listed in the seed are left alone.
-- Reference data (every environment): 8 SELLABLE products (template ids `interior-study`, `exterior-study`, `music-box`, `drone-chassis`, version `PLACEHOLDER-1`):
-  - `MUEBLE_INTERIOR`: `INTERIOR_STUDY`, `INTERIOR_COMPACT`, `INTERIOR_WIDE`
+- Reference data (every environment): 6 SELLABLE products (template ids `interior-study`, `exterior-study`, `music-box`, `drone-chassis`, version `PLACEHOLDER-1`):
+  - `MUEBLE_INTERIOR`: `INTERIOR_DESK_3D` "Escritorio de estudio con silla" (template `interior-study`), ENUM parameters `ancho` ("120", "140", "160" cm), `cajon` (sin, con), `acabado` (roble, nogal, blanco): 18 combinations. Values and Spanish labels come from the generator of the cad-worker repo (`tools/model-generators/interior`).
   - `MUEBLE_EXTERIOR`: `EXTERIOR_TABLE_3D` "Mesa con bancas y sombrilla" (template `exterior-study`), ENUM parameters `forma` (rectangular, hexagonal), `capacidad` ("4", "6", "8"), `sombrilla` (ninguna, abierta, cerrada), `acabado` (madera, acero): 36 combinations
   - `CAJA_MUSICAL`: `MUSIC_BOX_3D` "Caja musical" (template `music-box`), ENUM parameters `diseno` (abanico, floral, llamas, mandala, rombos) and `tamano` (pequeno 110 x 80 x 65 mm, mediano 150 x 110 x 85, grande 200 x 140 x 105): 15 combinations
   - `CHASIS_DRON`: `DRONE_CHASSIS`, `DRONE_CHASSIS_LIGHT`, `DRONE_CHASSIS_HEAVY`
-  Plus `TABLE`, `CHAIR` (COMPONENT), 22 parameters across the sellable products and the `INTERIOR_STUDY` components `table` and `chair` (`quantity_formula` `1`). The option values of the two 3D products are strings and exactly those of the 3D catalog manifest (`CONTRATO_CATALOGO_3D.md`, section 4). The data model is described in [docs/modelo-de-datos.md](docs/modelo-de-datos.md).
-- **Retired products**: `RETIRED_PRODUCT_CODES` in `scripts/seed.py` (`EXTERIOR_STUDY`, `EXTERIOR_PERGOLA`, `EXTERIOR_GAZEBO`, `MUSIC_BOX_SMALL`, `MUSIC_BOX`, `MUSIC_BOX_LARGE`). Every run sets `is_active = false` on them when they exist (never deletes: quotations may reference them), so the public catalog no longer lists them. Idempotent.
-- `uv run python -m scripts.catalog_domain` prints, as JSON, the parameter values and the number of combinations of each template with 3D models (`music-box`: 15, `exterior-study`: 36), computed from the seed definitions without a database.
+  18 parameters across the sellable products and no component products. The option values of the three 3D products are strings and exactly those of the 3D catalog manifest (`CONTRATO_CATALOGO_3D.md`, section 4). The data model is described in [docs/modelo-de-datos.md](docs/modelo-de-datos.md).
+- **Retired products**: `RETIRED_PRODUCT_CODES` in `scripts/seed.py` (`INTERIOR_STUDY`, `INTERIOR_COMPACT`, `INTERIOR_WIDE`, `TABLE`, `CHAIR`, `EXTERIOR_STUDY`, `EXTERIOR_PERGOLA`, `EXTERIOR_GAZEBO`, `MUSIC_BOX_SMALL`, `MUSIC_BOX`, `MUSIC_BOX_LARGE`). The table and chair example no longer exists in the seed; tests that need a product made of components build it in `tests/legacy_interior.py`. Every run sets `is_active = false` on them when they exist (never deletes: quotations may reference them), so the public catalog no longer lists them. Idempotent.
+- `uv run python -m scripts.catalog_domain` prints, as JSON, the group, the parameter values and the number of combinations of each template with 3D models (`music-box`: 15, `exterior-study`: 36, `interior-study`: 18), computed from the seed definitions without a database. See "3D catalog domain" below.
 - Sample data (only when `APP_ENV` is `development` or `test`): an `ADMIN` user from `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` when both are set (password at least 12 characters, not `replace_me`). An existing account with that email is never modified. No customer is created.
 - **Every catalog value is PLACEHOLDER** (marked in descriptions, display names and option labels). Replace it with real data before real use. Materials, prices, operations and transport rates are PLACEHOLDER sample data too, see "Seed data: master data" below.
 
@@ -310,7 +329,7 @@ Design decisions where the documents are silent (each is also in the docstring o
    do), so an emptied graph is reported on its own.
 7. **Formula language.** `parse_quantity` accepts the arithmetic grammar only, `parse_condition` the
    boolean grammar and must give a boolean. Bare identifiers parse but always fail with
-   `UNKNOWN_IDENTIFIER` (no constants exist). Booleans count 1 and 0 in arithmetic. `and`, `or`, `not`
+   `UNKNOWN_IDENTIFIER` (no constants exist). ENUM options are booleans, see "ENUM options in formulas". Booleans count 1 and 0 in arithmetic. `and`, `or`, `not`
    accept booleans only and short-circuit. `not` binds tighter than `and`, `and` tighter than `or`, and
    comparisons do not chain. Numbers have no exponent. `round(x, n)` rounds half up, `n` from 0 to 12.
    Only the final quantity must be non-negative. Limits: 1000 characters, nesting depth 50. Arithmetic
@@ -336,6 +355,52 @@ Design decisions where the documents are silent (each is also in the docstring o
     Transport rates and prices are not read there.
 
 Property tests use Hypothesis with 300 examples per property and no deadline.
+
+### ENUM options in formulas
+
+A formula cannot read an ENUM parameter as a value (`p.sombrilla` is `UNKNOWN_IDENTIFIER`), but it can read each of its
+options as a boolean named `p.<parameter>_<option>`: true for the option the customer chose, false for the others. A
+boolean counts as 1 or 0 in arithmetic, so these are valid:
+
+```text
+quantity   4 * p.capacidad_4 + 6 * p.capacidad_6 + 8 * p.capacidad_8      people from the chosen capacity
+quantity   2 + 3 * (1 - p.sombrilla_ninguna)                              3 more only when there is an umbrella
+condition  not p.sombrilla_ninguna                                        the step exists only with an umbrella
+condition  p.diseno_llamas or p.diseno_mandala                            detailed engraving
+```
+
+**Transformation of the option text** (`formula.option_identifier`, `enum_flag_name`): every character outside
+`A-Z a-z 0-9 _` becomes `_`, case is kept, and the parameter name goes in front. The parser reads identifiers as
+`[A-Za-z_][A-Za-z0-9_]*` (ASCII only) and `p.` must be followed by one of them, so:
+
+| Option value | Name in a formula |
+|---|---|
+| `"4"` in `capacidad` | `p.capacidad_4` (a leading digit is fine: the parameter name comes first) |
+| `"sin-cajon"` in `tipo` | `p.tipo_sin_cajon` |
+| `"rojo claro"` in `color` | `p.color_rojo_claro` |
+| `"sí"` in `color` | `p.color_s_` (non-ASCII characters also become `_`) |
+| `"and"` in `op` | `p.op_and` (never a keyword, because of the prefix) |
+
+**Collisions.** Two different sources can give the same name: `"a-b"` and `"a_b"` in one parameter; `x` with option
+`y_z` and `x_y` with option `z`; an option and a plain numeric or boolean parameter (`capacidad` with `"4"` and a
+BOOLEAN called `capacidad_4`). The same code (`formula.find_flag_collisions`) detects them in three places and refuses the
+write, so a flag can never silently take another value:
+
+- Creating or changing an ENUM parameter in the admin panel: options of the same parameter that give the same name are
+  `422 VALIDATION_FAILED` on `body.options` (`app/modules/admin/products.py`).
+- Creating or changing a parameter of a SELLABLE product: any collision among all its parameters is
+  `422 INVALID_PRODUCT_STRUCTURE` with detail field `ENUM_FLAG_COLLISION` (`structure_check`). It also runs in every
+  production write, before the formulas are checked.
+- Calculation (`quotations/calculation.py`, `formula_parameters`): a collision that reached the database anyway fails the
+  quotation with `PLANNING_DATA_INVALID` instead of overwriting a value.
+
+**Where the booleans come from.** `calculation.formula_parameters(definitions, normalized)` builds the values for a
+quotation: numbers and booleans by name plus one boolean per option of every ENUM (all false when an optional ENUM was left
+out). `structure_check.formula_parameter_names(rows)` gives the names the static rule V8 accepts (`p.sombrilla` is not one, a
+mistyped option is `unknown parameter 'p.sombrilla_nada'`), and `evaluation_parameters` the values of the test evaluation
+(the default option, else the first). The test evaluation checks one configuration, not every combination: the seed tests
+quote all of them. Deleting an ENUM parameter is `409 PARAMETER_IN_USE` while an active formula or condition reads any of its
+options, and removing or renaming an option that a formula reads is refused by the same structure check.
 
 ## Quotation workflow and job queue
 
@@ -809,35 +874,52 @@ All routes under `/api/v1/admin/*` require `require_admin` (`401` unauthenticate
 
 ## Seed data: master data
 
-`python -m scripts.seed` also seeds, **only when `APP_ENV` is `development` or `test`**, PLACEHOLDER master data so the table
-and chair example works end to end:
+`python -m scripts.seed` also seeds, **only when `APP_ENV` is `development` or `test`**, PLACEHOLDER master data so every
+sellable product can be quoted end to end:
 
-- Materials `WOOD_TABLE` (kg, on hand 100, lead time 3 days, price 2.50), `WOOD_CHAIR` (kg, 0, 2 days, 3.00), `FASTENERS`
-  (unit, 500, 1 day, 0.10), and for the procedures of the other products `WOOD_BOARD`, `VARNISH`, `TREATED_TIMBER`,
-  `ROOF_PANEL`, `ANCHOR`, `FINE_WOOD`, `MUSIC_MECHANISM`, `FRAME_PLATE`, `DRONE_HARDWARE` (stock, lead times and prices in
-  `scripts/seed.py`, `MATERIALS`). Prices in USD effective from 2000-01-01.
-- Operations of the example: `T1` table fabrication 5 days (WOOD_TABLE `p.table_width * 0.01`, owned by the `TABLE`
-  component product), `C1` chair fabrication 3 days (WOOD_CHAIR `4`, owned by `CHAIR`), `F1` assembly 1 day (FASTENERS `16`,
-  component inputs `table` and `chair`), `F2` packaging 1 day, `F3` transportation from `TRANSPORT_RATE`; dependencies
-  `F1 > F2 > F3`.
-- A procedure for each of the other 7 sellable products (operations, dependencies, material formulas over the
-  parameters, optional conditions). Default totals with the 3-day CO transport rate:
+- Materials with stock, lead time and price (`scripts/seed.py`, `MATERIALS`): `FASTENERS`, `WOOD_BOARD`, `VARNISH`,
+  `TREATED_TIMBER`, `ANCHOR`, `FINE_WOOD`, `MUSIC_MECHANISM`, `FRAME_PLATE`, `DRONE_HARDWARE`, and for the 3D products
+  `STEEL_TUBE`, `ANTICORROSIVE_PAINT`, `UMBRELLA_RIB`, `CANOPY_FABRIC`, `UMBRELLA_POLE`, `SOLID_WOOD`, `OAK_VENEER`,
+  `WALNUT_VENEER`, `WHITE_LAMINATE`, `DRAWER_RUNNER`, `DRAWER_HANDLE`, `UPHOLSTERY_FABRIC` (`WOOD_TABLE`, `WOOD_CHAIR` and
+  `ROOF_PANEL` stay for the tests and for databases that already use them). Prices in USD effective from 2000-01-01.
+- A procedure for each sellable product (operations, dependencies, material formulas over the parameters, optional
+  conditions). The 3D products read their ENUM options in the formulas (next section). Totals with the default options and
+  the 3-day CO transport rate:
 
-  | Category | Procedure (working days) | Defaults |
+  | Product | Procedure (working days) | Default |
   |---|---|---|
-  | Mueble interior (`INTERIOR_COMPACT`, `INTERIOR_WIDE`) | Corte de tableros (1 or 2, `WOOD_BOARD`) > Lijado y barnizado (1, `VARNISH`) > Ensamble (1) > Empaque (1) > Transporte | 7, 8 |
-  | Mueble exterior (`EXTERIOR_TABLE_3D`) | [Corte de vigas y tableros (2, `TREATED_TIMBER`) > Tratamiento para intemperie (2)] in parallel with Fabricación de la sombrilla (2, `ROOF_PANEL`) > Ensamble y anclaje (2, `ANCHOR`) > Empaque > Transporte | 10 |
-  | Caja musical (`MUSIC_BOX_3D`) | [Corte y fresado (1, `FINE_WOOD`) > Grabado láser del diseño (1) > Lacado (1)] in parallel with Afinación del mecanismo (1, `MUSIC_MECHANISM`) > Montaje (1) > Empaque > Transporte | 8 |
-  | Chasis dron (`DRONE_*`) | Corte CNC de placas (1 or 2, `FRAME_PLATE` = `0.04 + p.arm_count * p.arm_length * 0.00006`) > Refuerzo de brazos largos (1, only if `p.arm_length > 300`) > Ensamble (1) > Prueba de balance (1, only if `p.arm_count >= 6`) > Empaque > Transporte | 6, 6, 9 |
+  | `INTERIOR_DESK_3D` | Corte de tablero y largueros (1) > [Refuerzo central, 0.5, only 160 cm] > Acabado de la superficie (1) > Ensamble del escritorio y la silla (1) > [Instalación del cajón, 0.5, only with drawer] > Empaque > Transporte; in parallel Fabricación de la silla (1) and [Fabricación de la cajonera, 1.5, only with drawer] | 7 |
+  | `EXTERIOR_TABLE_3D` | [Corte de vigas y tableros (2, wood) or Corte y soldadura de tubos (3, steel)] > [Cortes a inglete, 1, hexagonal only] > [Tratamiento para intemperie (2, wood) or Pintura anticorrosiva (1, steel)] > [Ensamble de bancas adicionales, 1, capacity 8 only] > Ensamble y anclaje (2); in parallel [Fabricación de la sombrilla (2), only with umbrella] > Empaque > Transporte | 10 |
+  | `MUSIC_BOX_3D` | Corte y fresado (0.5 small, 1 medium, 1.5 large) > Grabado láser (1, or 2 for `llamas` and `mandala`) > Lacado (1); in parallel Afinación del mecanismo (1) > Montaje (1) > Empaque > Transporte | 8 |
+  | `DRONE_*` | Corte CNC de placas (1 or 2, `FRAME_PLATE` = `0.04 + p.arm_count * p.arm_length * 0.00006`) > Refuerzo de brazos largos (1, only if `p.arm_length > 300`) > Ensamble (1) > Prueba de balance (1, only if `p.arm_count >= 6`) > Empaque > Transporte | 6, 6, 9 |
 
-  The two 3D products use constant quantities and no conditional steps: the formula engine only receives NUMBER,
-  INTEGER and BOOLEAN values, so ENUM parameters (`forma`, `capacidad`, `sombrilla`, `acabado`, `diseno`, `tamano`)
-  cannot be used in formulas or conditions yet (a formula that names one fails with `UNKNOWN_IDENTIFIER`).
-  Durations are fixed per operation, so the configuration changes the time through conditional steps and through
-  material demand: when a larger configuration needs more material than is in stock, a procurement node with the
-  material lead time is added before the operation (tested with `INTERIOR_WIDE`: 8 days with stock, 12 without).
-  A run also deletes the generic `Assembly/Packaging/Transportation (PLACEHOLDER)` chain that earlier seed versions
-  created for these products. The data passes the same validator (V1 to V8) as admin edits (tested for all 8).
+  Durations are fixed per operation, so an option changes the time through conditional steps, with one operation per
+  alternative (the three cut sizes and the two engraving levels of the music box have one operation each, and only the one
+  whose condition is true exists), and through material demand: when a configuration needs more material than is in stock,
+  a procurement node with the material lead time is added before the operation (tested with the desk: 7 days with stock,
+  12 without). Labor is paid per day of every active operation, so a longer variant also costs more. A run also deletes the
+  generic `Assembly/Packaging/Transportation (PLACEHOLDER)` chain that earlier seed versions created, and the steps and
+  link of the first 3D seed that the new procedures replace (`STALE_OPERATIONS`, `STALE_DEPENDENCIES`); steps added by
+  hand are not touched. The data passes the same validator (V1 to V8) as admin edits, and every combination (15, 36 and
+  18) is quoted without error in `tests/quotations/test_enum_options.py`.
+- Quotation totals by option (USD, PLACEHOLDER data, defaults `rectangular`/6/`abierta`/`madera`, `abanico`/`mediano`,
+  140/`sin`/`roble`; each row changes one option; the total includes the 15 USD transport and the working days are shown after the price):
+
+  | Product | Option | Total (days) |
+  |---|---|---|
+  | Exterior table | default | 362.80 (10) |
+  | | `capacidad` 4 / 6 / 8 | 328.30 (10) / 362.80 (10) / 418.90 (11) |
+  | | `sombrilla` ninguna / abierta / cerrada | 262.50 (10) / 362.80 (10) / 362.80 (10) |
+  | | `forma` rectangular / hexagonal | 362.80 (10) / 401.33 (11) |
+  | | `acabado` madera / acero | 362.80 (10) / 395.90 (10) |
+  | Music box | default | 151.50 (8) |
+  | | `tamano` pequeno / mediano / grande | 135.98 (7.5) / 151.50 (8) / 170.94 (8.5) |
+  | | `diseno` abanico, floral, rombos / llamas, mandala | 151.50 (8) / 171.50 (9) |
+  | Desk | default | 207.96 (7) |
+  | | `ancho` 120 / 140 / 160 | 200.76 (7) / 207.96 (7) / 229.96 (7.5) |
+  | | `cajon` sin / con | 207.96 (7) / 275.86 (7.5) |
+  | | `acabado` roble / nogal / blanco | 207.96 (7) / 218.04 (7) / 192.84 (7) |
+
 - Transport rate: country `CO` (country default only), 3 days, 15.00 USD.
 - Pricing parameters: `labor_rate_per_day.FABRICATION` 20, `.ASSEMBLY` 20, `.PACKAGING` 10, `overhead_percent`,
   `margin_percent`, `tax_percent` 0 (so quotations from seed data carry `pricing_configured = false`).

@@ -30,6 +30,10 @@ Decisions where the document is silent (also listed in the README, "Planning eng
 * ``round(x)`` and ``round(x, n)`` round half up (``n`` is an integer from 0 to 12). ``min`` and
   ``max`` take one or more arguments. ``ceil`` and ``floor`` take exactly one.
 * A quantity result below zero is ``NEGATIVE_RESULT``. Intermediate negatives are allowed.
+* ENUM options are booleans. Each option of an ENUM parameter is exposed as ``p.<parameter>_<option>`` (true
+  for the chosen option, false for the others); the ENUM parameter itself (``p.<parameter>``) is not a
+  value. The option text is turned into identifier text by ``option_identifier`` (every character outside
+  ``A-Z a-z 0-9 _`` becomes ``_``). See ``enum_flags`` and ``find_flag_collisions``.
 * Safety limits: formula length at most 1000 characters, nesting depth at most 50.
 * Arithmetic runs in a local ``decimal`` context (28 digits, half-even), so results do not depend
   on global state. An overflow or invalid operation is ``NON_FINITE``.
@@ -38,7 +42,7 @@ Decisions where the document is silent (also listed in the README, "Planning eng
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import (
     ROUND_CEILING,
@@ -579,3 +583,56 @@ def check_formula(
         for name in sorted(formula.parameters - known_parameters):
             return FormulaError(FormulaErrorCode.UNKNOWN_IDENTIFIER, f"unknown parameter 'p.{name}'")
     return None
+
+
+# ---------------------------------------------------------------------------------------------
+# ENUM options as booleans
+# ---------------------------------------------------------------------------------------------
+
+_NOT_IDENTIFIER_CHARS = re.compile(r"[^A-Za-z0-9_]")
+
+
+def option_identifier(value: str) -> str:
+    """The option value as identifier text: every character outside ``A-Za-z0-9_`` becomes ``_``.
+
+    ``"4"`` stays ``4``, ``"sin-cajon"`` becomes ``sin_cajon``, ``"rojo claro"`` becomes ``rojo_claro``.
+    Case is kept. Two different values can give the same text (``"a-b"`` and ``"a_b"``):
+    ``find_flag_collisions`` reports it.
+    """
+    return _NOT_IDENTIFIER_CHARS.sub("_", value)
+
+
+def enum_flag_name(parameter: str, value: str) -> str:
+    """Name (without ``p.``) of the boolean of one ENUM option: ``<parameter>_<option identifier>``.
+
+    The parameter name always comes first, so the result is a valid identifier even when the option starts
+    with a digit (``capacidad_4``) and it is never a keyword.
+    """
+    return f"{parameter}_{option_identifier(value)}"
+
+
+def enum_flags(parameter: str, options: Iterable[str], selected: str | None) -> dict[str, bool]:
+    """One boolean per option of an ENUM parameter: true only for ``selected`` (all false when ``None``)."""
+    return {enum_flag_name(parameter, option): option == selected for option in options}
+
+
+def find_flag_collisions(
+    enum_options: Mapping[str, Sequence[str]], other_names: Iterable[str] = ()
+) -> dict[str, list[str]]:
+    """Names that more than one source would define, each with a text for every source.
+
+    ``enum_options`` maps each ENUM parameter to its option values. ``other_names`` are the names of the
+    non-ENUM parameters (numbers and booleans). Collisions come from: two options of the same parameter with
+    the same identifier text (``"a-b"`` and ``"a_b"``), an option of ``x`` and an option of ``x_y`` (``x``
+    with ``y_z`` and ``x_y`` with ``z``), and an option that equals a plain parameter name. An empty result
+    means every name is unique, so no flag can hide another value.
+    """
+    sources: dict[str, list[str]] = {}
+    for name in other_names:
+        sources.setdefault(name, []).append(f"parameter '{name}'")
+    for parameter, options in enum_options.items():
+        for option in options:
+            sources.setdefault(enum_flag_name(parameter, option), []).append(
+                f"option '{option}' of '{parameter}'"
+            )
+    return {name: found for name, found in sources.items() if len(found) > 1}

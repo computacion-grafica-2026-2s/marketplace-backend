@@ -5,7 +5,8 @@ Run it against a migrated and seeded development database (``APP_ENV=development
 
     uv run python -m scripts.dev_prepare_quotation_email --email customer@example.com
 
-It creates (or reuses) a customer, creates an INTERIOR_STUDY quotation, runs the calculation as the quotation
+It creates (or reuses) a customer, creates a DRONE_CHASSIS quotation (no 3D models: the job is for the CAD
+worker), runs the calculation as the quotation
 worker would, then acts as the CAD worker: claims the CAD job and submits a minimal valid PDF
 through the internal
 HTTP API (``CAD_WORKER_API_KEY`` from the environment). The result is a queued ``SEND_QUOTATION_EMAIL``
@@ -84,11 +85,11 @@ def main(argv: list[str] | None = None) -> int:
             user = User(name="Dev Customer", email=args.email, password_hash="!not-a-valid-password-hash")
             session.add(user)
             session.commit()
-        product = session.scalars(select(Product).where(Product.code == "INTERIOR_STUDY")).one()
+        product = session.scalars(select(Product).where(Product.code == "DRONE_CHASSIS")).one()
         request = QuotationCreate.model_validate(
             {
                 "product_id": str(product.id),
-                "configuration": {"table_width": 1200, "wood_finish": "oak"},
+                "configuration": {"arm_length": 250, "frame_material": "aluminium"},
                 "destination": {
                     "country_code": "CO",
                     "city": "Bogota",

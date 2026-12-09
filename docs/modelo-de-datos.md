@@ -21,15 +21,16 @@ camino más largo del grafo, no la suma de todas las operaciones, porque las ram
 |---|---|
 | `production_operations` | Una operación de un producto: tipo (`FABRICATION`, `ASSEMBLY`, `PACKAGING`, `TRANSPORTATION`), duración en días hábiles, condición opcional |
 | `operation_dependencies` | "La operación B empieza cuando termina la A" (aristas del DAG) |
-| `operation_materials` | Material que consume una operación y su fórmula de cantidad sobre los parámetros (`p.table_width * 0.0015`) |
-| `product_components` | Lista de materiales (BOM): un producto formado por otros (el estudio interior lleva mesa y silla) |
+| `operation_materials` | Material que consume una operación y su fórmula de cantidad sobre los parámetros (`p.ancho_160 * 0.5`, `p.cajon_con * 12`, `p.arm_count * 4 + 8`) |
+| `product_components` | Lista de materiales (BOM): un producto formado por otros (hoy el seed no incluye ninguno) |
 | `operation_component_inputs` | Una operación espera a que un componente completo esté terminado |
 
 Así la configuración del cliente cambia el tiempo de entrega de dos formas:
 
 - **Operaciones condicionales.** `condition_expr` decide si la operación existe. Por ejemplo, el refuerzo de los
-  brazos largos del dron solo se hace con `p.arm_length > 300`, y la prueba de balance del dron solo cuando `p.arm_count >= 6`.
-- **Material.** Las fórmulas de cantidad dependen de las medidas. Si el pedido necesita más material del que hay en
+  brazos largos del dron solo se hace con `p.arm_length > 300`, la prueba de balance del dron solo cuando `p.arm_count >= 6`
+  y la fabricación de la sombrilla solo con `not p.sombrilla_ninguna`.
+- **Material.** Las fórmulas de cantidad dependen de las medidas y de las opciones elegidas. Si el pedido necesita más material del que hay en
   stock, el planificador agrega un paso de compra con el tiempo de reposición del material
   (`materials.procurement_lead_time_days`) antes de la operación que lo usa.
 
@@ -286,20 +287,56 @@ erDiagram
     }
 ```
 
+## Opciones ENUM en las fórmulas
+
+Una fórmula no puede leer un parámetro ENUM como valor, pero sí cada una de sus opciones como un booleano llamado
+`p.<parámetro>_<opción>`: verdadero para la opción que eligió el cliente y falso para las demás. En una cuenta, un
+booleano vale 1 o 0:
+
+| Fórmula o condición | Qué hace |
+|---|---|
+| `4 * p.capacidad_4 + 6 * p.capacidad_6 + 8 * p.capacidad_8` | personas de la capacidad elegida |
+| `2 + 3 * (1 - p.sombrilla_ninguna)` | 3 unidades más solo si hay sombrilla |
+| `not p.sombrilla_ninguna` (condición) | el paso existe solo con sombrilla |
+| `p.diseno_llamas or p.diseno_mandala` (condición) | grabado detallado |
+
+El texto de la opción se convierte en identificador así: todo carácter que no sea `A-Z a-z 0-9 _` pasa a `_`, se
+conservan las mayúsculas y el nombre del parámetro va primero (por eso `"4"` da `p.capacidad_4`, `"sin-cajon"` da
+`p.tipo_sin_cajon` y `"rojo claro"` da `p.color_rojo_claro`). Dos orígenes pueden dar el mismo nombre (`"a-b"` y `"a_b"`
+en un parámetro; la opción `y_z` de `x` y la opción `z` de `x_y`; una opción y un parámetro booleano `capacidad_4`): el
+panel de administración y el cálculo los rechazan (`ENUM_FLAG_COLLISION`), así que un nombre nunca toma el valor de otro.
+Una opción que no existe (`p.sombrilla_nada`) se rechaza al guardar con el error `unknown parameter 'p.sombrilla_nada'`.
+Detalle técnico en el README del backend, "ENUM options in formulas".
+
 ## Procedimientos de ejemplo (datos de prueba)
 
-`python -m scripts.seed` con `APP_ENV=development` o `test` carga un procedimiento para cada uno de los 12 productos
+`python -m scripts.seed` con `APP_ENV=development` o `test` carga un procedimiento para cada uno de los 6 productos
 vendibles. Todas las duraciones, fórmulas y materiales son **PLACEHOLDER**: sirven para probar el sistema y la empresa
 debe reemplazarlos por datos reales desde el panel de administración. Fuera de esos entornos el seed solo crea el
 catálogo, y los procedimientos se cargan desde la administración.
 
-| Categoría | Procedimiento (días hábiles) | Total con transporte de 3 días |
+| Producto | Procedimiento (días hábiles) | Total con las opciones por defecto y transporte de 3 días |
 |---|---|---|
-| Mueble interior (`INTERIOR_STUDY`) | Mesa (5) y silla (3, más 2 de compra si no hay madera) en paralelo > Ensamble (1) > Empaque (1) > Transporte | 10 |
-| Mueble interior (`INTERIOR_COMPACT`, `INTERIOR_WIDE`) | Corte de tableros (1 o 2) > Lijado y barnizado (1) > Ensamble (1) > Empaque (1) > Transporte | 7 y 8 |
-| Mueble exterior (`EXTERIOR_TABLE_3D`) | Corte de vigas y tableros (2) > Tratamiento para intemperie (2), en paralelo con Fabricación de la sombrilla (2) > Ensamble y anclaje (2) > Empaque (1) > Transporte | 10 |
-| Caja musical (`MUSIC_BOX_3D`) | Corte y fresado (1) > Grabado láser del diseño (1) > Lacado (1), en paralelo con Afinación del mecanismo (1) > Montaje (1) > Empaque (1) > Transporte | 8 |
+| Escritorio de estudio con silla (`INTERIOR_DESK_3D`) | Corte de tablero y largueros (1) > [Refuerzo central, 0,5, solo 160 cm] > Acabado de la superficie (1) > Ensamble (1) > [Instalación del cajón, 0,5, solo con cajón] > Empaque (1) > Transporte, con la silla (1) y la cajonera (1,5, solo con cajón) en paralelo | 7 |
+| Mesa con bancas y sombrilla (`EXTERIOR_TABLE_3D`) | [Corte de vigas (2, madera) o soldadura de tubos (3, acero)] > [Cortes a inglete (1, hexagonal)] > [Tratamiento (2, madera) o pintura anticorrosiva (1, acero)] > [Bancas adicionales (1, capacidad 8)] > Ensamble y anclaje (2) > Empaque (1) > Transporte, con la sombrilla (2, solo si hay) en paralelo | 10 |
+| Caja musical (`MUSIC_BOX_3D`) | Corte y fresado (0,5 pequeña, 1 mediana, 1,5 grande) > Grabado láser (1, o 2 con `llamas` y `mandala`) > Lacado (1), en paralelo con Afinación del mecanismo (1) > Montaje (1) > Empaque (1) > Transporte | 8 |
 | Chasis dron (`DRONE_CHASSIS`, `DRONE_CHASSIS_LIGHT`, `DRONE_CHASSIS_HEAVY`) | Corte CNC (1 o 2) > Refuerzo (1, brazos de más de 300 mm) > Ensamble (1) > Prueba de balance (1, 6 brazos o más) > Empaque (1) > Transporte | 6, 6 y 9 |
 
-Ejemplo de cómo cambia el tiempo con las medidas: con 2 m² de tablero en stock, una mesa amplia de 1000 mm
-(1,5 m²) tarda 8 días; una de 2000 mm (3 m²) necesita comprar tablero (4 días de reposición) y tarda 12.
+Ejemplos de cómo cambia el precio y el tiempo con las opciones (totales en USD con el transporte de 15 USD, datos
+PLACEHOLDER; el resto de las opciones en su valor por defecto):
+
+| Producto | Opción | Total (días hábiles) |
+|---|---|---|
+| Mesa con bancas y sombrilla | capacidad 4 / 6 / 8 | 328,30 (10) / 362,80 (10) / 418,90 (11) |
+| | sombrilla ninguna / abierta | 262,50 (10) / 362,80 (10) |
+| | forma rectangular / hexagonal | 362,80 (10) / 401,33 (11) |
+| | acabado madera / acero | 362,80 (10) / 395,90 (10) |
+| Caja musical | tamaño pequeño / mediano / grande | 135,98 (7,5) / 151,50 (8) / 170,94 (8,5) |
+| | diseño abanico / llamas | 151,50 (8) / 171,50 (9) |
+| Escritorio | ancho 120 / 140 / 160 | 200,76 (7) / 207,96 (7) / 229,96 (7,5) |
+| | sin cajón / con cajón | 207,96 (7) / 275,86 (7,5) |
+| | acabado roble / nogal / blanco | 207,96 (7) / 218,04 (7) / 192,84 (7) |
+
+Cuando una configuración necesita más material del que hay en stock, el tiempo también cambia: con 1,1 m² de tablero
+en stock, un escritorio de 120 cm sin cajón (1,02 m²) tarda 7 días, y uno de 160 cm con cajón (2,16 m²) necesita comprar
+tablero (4 días de reposición) y tarda 12.

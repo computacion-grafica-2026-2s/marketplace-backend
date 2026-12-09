@@ -33,6 +33,7 @@ from app.modules.configuration.admin_validation import check_definition, normali
 from app.modules.configuration.domain import ParameterDefinition
 from app.modules.materials import audit
 from app.modules.production import structure_check
+from app.modules.production.domain.formula import find_flag_collisions
 from app.modules.products import admin_service as data
 from app.modules.products import service as products_service
 from app.modules.products.admin_schemas import (
@@ -264,6 +265,20 @@ def _check_spec(definition: ParameterDefinition) -> None:
     issues = check_definition(definition)
     if issues:
         raise _invalid([ErrorDetail(f"body.{i.field}", i.message) for i in issues])
+    if definition.data_type == "ENUM" and definition.options:
+        # Each option is a formula boolean (p.<name>_<option>): options that give the same name are refused.
+        collisions = find_flag_collisions({definition.name: definition.options})
+        if collisions:
+            raise _invalid(
+                [
+                    ErrorDetail(
+                        "body.options",
+                        f"formula name 'p.{name}' is defined by {' and '.join(sources)}: option values must "
+                        "differ in their letters, digits or '_'",
+                    )
+                    for name, sources in sorted(collisions.items())
+                ]
+            )
 
 
 def _options_json(options: list[Any] | None) -> list[dict[str, str]] | None:
@@ -315,6 +330,7 @@ def create_parameter(
                 display_order=body.display_order,
             ),
         )
+        structure_check.validate_parameter_names(session, product)
         audit.record(
             session,
             actor_user_id=actor.id,

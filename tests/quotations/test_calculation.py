@@ -256,12 +256,36 @@ def test_weekend_calculation_starts_on_monday(
     ("code", "days", "total", "materials"),
     [
         # max(cut 2 + treatment 2, umbrella 2) + assembly 2 + packaging 1 + transport 3
-        # materials 179 + fabrication 6 days x 20 + assembly 2 x 20 + packaging 10 + transport 15
+        # rectangular, 6 people, open umbrella, wood: fabrication 6 days x 20 + assembly 2 x 20 + packaging 10
+        # + transport 15 + materials (the options choose which materials and how much of each)
         (
             "EXTERIOR_TABLE_3D",
             D("10"),
-            D("364.00"),
-            {"TREATED_TIMBER", "VARNISH", "ROOF_PANEL", "ANCHOR", "FASTENERS"},
+            D("362.80"),
+            {
+                "TREATED_TIMBER",
+                "VARNISH",
+                "UMBRELLA_RIB",
+                "CANOPY_FABRIC",
+                "UMBRELLA_POLE",
+                "ANCHOR",
+                "FASTENERS",
+            },
+        ),
+        # max(cut 1 + surface 1 + assembly 1, chair 1) + packaging 1 + transport 3 (140 cm, no drawer, oak)
+        (
+            "INTERIOR_DESK_3D",
+            D("7"),
+            D("207.96"),
+            {
+                "WOOD_BOARD",
+                "SOLID_WOOD",
+                "OAK_VENEER",
+                "VARNISH",
+                "STEEL_TUBE",
+                "UPHOLSTERY_FABRIC",
+                "FASTENERS",
+            },
         ),
         # max(cut 1 + engraving 1 + lacquer 1, mechanism 1) + mounting 1 + packaging 1 + transport 3
         # materials 26.50 + fabrication 4 days x 20 + assembly 20 + packaging 10 + transport 15

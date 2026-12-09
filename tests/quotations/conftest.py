@@ -6,6 +6,7 @@ import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -15,13 +16,14 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings
 from app.modules.materials.models import Material, MaterialPrice, PricingParameter, TransportRate
-from app.modules.products.models import Product
+from app.modules.production.domain.formula import enum_flags
+from app.modules.products.models import Product, ProductParameter
 from app.modules.quotations.models import Quotation
 from app.modules.quotations.schemas import QuotationCreate
 from app.modules.quotations.service import create_quotation
 from app.modules.users.models import User
 from scripts import seed
-from tests import db_utils
+from tests import db_utils, legacy_interior
 
 # 2026-11-25 is a Wednesday: ten working days later is Tuesday 2026-12-08.
 WEDNESDAY = datetime(2026, 11, 25, 9, 0, tzinfo=UTC)
@@ -50,6 +52,7 @@ def template_db_url() -> Iterator[URL]:
             seed.seed_reference_data(session)
             session.flush()
             seed.seed_sample_data(session, _seed_settings())
+            legacy_interior.install(session)  # the table and chair example, test-only (see its module)
             session.commit()
         engine.dispose()  # a template database must have no open connections
         yield url
@@ -202,6 +205,21 @@ def stock_snapshot(session: Session) -> list[tuple[str, Any, Any]]:
         select(Material.code, Material.on_hand_quantity, Material.reserved_quantity).order_by(Material.code)
     )
     return [tuple(row) for row in rows]  # type: ignore[misc]
+
+
+def option_flags(session: Session, code: str, **chosen: str) -> dict[str, Decimal | bool]:
+    """The formula booleans of a product's ENUM options (``p.<parameter>_<option>``).
+
+    ``chosen`` maps parameter names to option values; the rest take their default. Only ENUMs appear.
+    """
+    product = product_by_code(session, code)
+    rows = session.scalars(select(ProductParameter).where(ProductParameter.product_id == product.id))
+    flags: dict[str, Decimal | bool] = {}
+    for row in rows:
+        if row.data_type == "ENUM":
+            options = [option["value"] for option in row.options or []]
+            flags.update(enum_flags(row.name, options, chosen.get(row.name, row.default_value)))
+    return flags
 
 
 def remove_transport(session: Session, country: str = "CO") -> None:
