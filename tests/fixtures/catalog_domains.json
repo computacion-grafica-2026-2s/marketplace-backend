@@ -1,0 +1,64 @@
+{
+  "music-box": {
+    "group": "cajas_musicales",
+    "parameters": {
+      "diseno": [
+        "abanico",
+        "floral",
+        "llamas",
+        "mandala",
+        "rombos"
+      ],
+      "tamano": [
+        "pequeno",
+        "mediano",
+        "grande"
+      ]
+    },
+    "combinations": 15
+  },
+  "exterior-study": {
+    "group": "muebles_exterior",
+    "parameters": {
+      "forma": [
+        "rectangular",
+        "hexagonal"
+      ],
+      "capacidad": [
+        "4",
+        "6",
+        "8"
+      ],
+      "sombrilla": [
+        "ninguna",
+        "abierta",
+        "cerrada"
+      ],
+      "acabado": [
+        "madera",
+        "acero"
+      ]
+    },
+    "combinations": 36
+  },
+  "interior-study": {
+    "group": "muebles_interior",
+    "parameters": {
+      "ancho": [
+        "120",
+        "140",
+        "160"
+      ],
+      "cajon": [
+        "sin",
+        "con"
+      ],
+      "acabado": [
+        "roble",
+        "nogal",
+        "blanco"
+      ]
+    },
+    "combinations": 18
+  }
+}
