@@ -25,6 +25,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 TEMPLATE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 PLACEHOLDER_SECRET = "replace_me"
 MIN_PRODUCTION_SECRET_LENGTH = 32
+MIN_PROXY_SECRET_LENGTH = 16
 WEEKDAY_CODES = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
 # Brevo: an attachment of a transactional email must be smaller than 4 MB. Kept below it on purpose.
 BREVO_MAX_ATTACHMENT_BYTES = 3_500_000
@@ -120,6 +121,10 @@ class Settings(BaseSettings):
     CONFIRMATION_RATE_LIMIT_PER_MINUTE: int = Field(default=20, gt=0)
     # POST /quotations per authenticated user per hour (in-process, single process only). 0 disables it.
     QUOTATION_RATE_LIMIT_PER_HOUR: int = Field(default=10, ge=0)
+    # Trusted reverse proxy (the frontend). Empty (default): the client IP is the TCP peer and
+    # X-Forwarded-For is ignored. Set: a request with a matching X-Proxy-Secret header takes its client IP
+    # from X-Forwarded-For.
+    TRUSTED_PROXY_SECRET: SecretStr | None = None
     # Background workers (docs/phase3/04-reliability-and-security-policy.md)
     WORKER_POLL_INTERVAL_SECONDS: float = Field(default=2.0, gt=0, le=3600)
     JOB_LOCK_TIMEOUT_SECONDS: int = Field(default=600, gt=0)
@@ -151,6 +156,7 @@ class Settings(BaseSettings):
         "SEED_ADMIN_PASSWORD",
         "S3_ACCESS_KEY_ID",
         "S3_SECRET_ACCESS_KEY",
+        "TRUSTED_PROXY_SECRET",
         mode="before",
     )
     @classmethod
@@ -169,6 +175,25 @@ class Settings(BaseSettings):
                 raise ValueError(
                     f"must have at least {MIN_PRODUCTION_SECRET_LENGTH} characters in production"
                 )
+        return value
+
+    @field_validator("TRUSTED_PROXY_SECRET")
+    @classmethod
+    def _trusted_proxy_secret_is_strong(
+        cls, value: SecretStr | None, info: ValidationInfo
+    ) -> SecretStr | None:
+        """When set: at least 16 characters; in production at least 32 and not the placeholder."""
+        if value is None:
+            return None
+        secret = value.get_secret_value()
+        production = info.data.get("APP_ENV") == "production"
+        if production and secret.strip().lower() == PLACEHOLDER_SECRET:
+            raise ValueError("must not be the placeholder value in production")
+        minimum = MIN_PRODUCTION_SECRET_LENGTH if production else MIN_PROXY_SECRET_LENGTH
+        if len(secret) < minimum:
+            raise ValueError(
+                f"must have at least {minimum} characters{' in production' if production else ''}"
+            )
         return value
 
     @field_validator("DATABASE_URL")

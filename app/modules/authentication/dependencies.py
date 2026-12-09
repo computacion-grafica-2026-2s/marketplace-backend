@@ -7,6 +7,7 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
+from app.core.client_ip import resolve_client_ip
 from app.core.config import Settings
 from app.core.database import get_session
 from app.core.exceptions import AppError, ForbiddenError
@@ -37,8 +38,10 @@ def get_rate_limiter(request: Request) -> RateLimiter:
 
 
 def client_ip(request: Request) -> str:
-    """The TCP peer address. Proxy headers (X-Forwarded-For) are NOT trusted: they are spoofable."""
-    return request.client.host if request.client else "unknown"
+    """The client IP for every IP-based limiter. See ``app.core.client_ip`` for the proxy contract."""
+    settings: Settings = request.app.state.settings
+    peer = request.client.host if request.client else None
+    return resolve_client_ip(request.scope["headers"], peer, settings.TRUSTED_PROXY_SECRET)
 
 
 def rate_limited(retry_after: int) -> AppError:
