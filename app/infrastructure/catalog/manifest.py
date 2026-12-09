@@ -117,6 +117,11 @@ class Manifest(_Strict):
         self._templates = frozenset(entry.template_id for entry in self.models)
         return self
 
+    @property
+    def published(self) -> bool:
+        """False for the stand-in of a bucket without ``catalog/current.json``."""
+        return self.version != UNPUBLISHED_VERSION
+
     def has_template(self, template_id: str) -> bool:
         return template_id in self._templates
 
@@ -125,9 +130,12 @@ class Manifest(_Strict):
         return self._index.get(lookup_key(template_id, parameters))
 
 
+UNPUBLISHED_VERSION = "00000000T000000Z-0000000"
+
+
 def empty_manifest() -> Manifest:
-    """Stand-in used while no catalog version has been published."""
-    return Manifest(schema_version=1, version="00000000T000000Z-0000000", models=[])
+    """Stand-in used while no catalog version has been published (``published`` is false)."""
+    return Manifest(schema_version=1, version=UNPUBLISHED_VERSION, models=[])
 
 
 def _load_json(raw: bytes) -> object:
