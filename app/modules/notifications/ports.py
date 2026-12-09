@@ -4,7 +4,8 @@ The layering contract keeps ``notifications``, ``orders`` and ``cad`` independen
 one layer). The email worker entry point (``app/workers/email_worker.py``) is allowed to know all of them and
 passes the real implementations in:
 
-* ``PdfStore``: the temporary PDF directory (``app.modules.cad.storage.PdfDirectory``);
+* ``PdfStore``: the temporary PDF store of ``TEMP_PDF_STORE`` (``pdf_store.build_pdf_store``:
+  a directory or a prefix of the S3 bucket);
 * ``TokenIssuer`` and ``TokenRevoker``: confirmation tokens
 (``app.modules.orders.tokens.revoke_and_issue`` and
   ``revoke_live_tokens``);

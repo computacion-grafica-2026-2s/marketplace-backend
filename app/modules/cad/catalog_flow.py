@@ -12,10 +12,11 @@ template in the manifest:
 This module is the handler of that job, run by the quotation worker. The bucket is never read inside a
 database transaction:
 
-1. read the PDF from the bucket and verify size and SHA-256 (``CatalogStore.get_object``) and the ``%PDF-``
-   magic bytes, with the same size limit as the worker upload (``CAD_MAX_PDF_BYTES``);
-2. store it in ``CAD_TEMP_DIRECTORY`` with ``storage.store_pdf`` (same random ``temp_pdf_ref`` as a worker
-   PDF);
+1. check the declared size against the same limit as the worker upload (``CAD_MAX_PDF_BYTES``);
+2. put a copy in the temporary store (``TEMP_PDF_STORE``) under a random ``temp_pdf_ref``, as for a worker
+   PDF. With ``directory`` the bytes are read from the bucket and verified (size, SHA-256, ``%PDF-``) and
+   written to ``CAD_TEMP_DIRECTORY``. With ``s3`` the copy is made inside the provider (``CopyObject``) and
+   then read back and verified the same way, so a bad copy never gets a reference;
 3. one transaction: quotation ``GENERATING_CAD`` to ``GENERATING_PDF`` to ``SENDING_EMAIL`` and queue
    ``SEND_QUOTATION_EMAIL`` (same helper, payload and key as the worker path). If it does not apply, the
    copy is deleted again if it failed before the COMMIT. If the COMMIT itself raises, the outcome is unknown
@@ -41,8 +42,9 @@ from sqlalchemy import select
 from app.infrastructure.catalog.errors import CatalogError
 from app.infrastructure.catalog.service import CatalogService
 from app.infrastructure.job_queue.queue import ClaimedJob, NonRetryableJobError
+from app.infrastructure.pdf_store.base import PDF_MAGIC, ServerSideCopy, TempPdfStore
+from app.infrastructure.pdf_store.errors import PdfStoreError
 from app.modules.cad import service as cad_service
-from app.modules.cad import storage
 from app.modules.quotations import state_machine as sm
 from app.modules.quotations.calculation import SOURCE_CATALOG
 from app.modules.quotations.context import WorkflowContext
@@ -52,7 +54,6 @@ logger = logging.getLogger("app.cad.catalog")
 
 OUTCOME_FROM_CATALOG = "CATALOG_PDF_STORED"
 OUTCOME_SKIPPED = "SKIPPED"
-PDF_MAGIC = b"%PDF-"
 
 
 class CommitOutcomeUnknownError(Exception):
@@ -90,21 +91,19 @@ def resolve_catalog_pdf(
     if size > ctx.settings.CAD_MAX_PDF_BYTES:
         raise NonRetryableJobError("CATALOG_PDF_TOO_LARGE")
 
+    store = ctx.pdfs
     try:
-        data = catalog.fetch_verified(path, size, sha256)
-    except CatalogError as exc:
+        ref = _copy_to_temporary(store, catalog, path, size, sha256)
+    except (CatalogError, PdfStoreError) as exc:
         logger.warning(
-            "catalog pdf not read",
+            "catalog pdf not copied",
             extra={"job_id": str(job.id), "quotation_id": str(quotation_id), "outcome": exc.code},
         )
         if exc.retryable:
             raise  # the worker retries with backoff (the message is a fixed code, never provider text)
         raise NonRetryableJobError(exc.code) from None
-    if not data.startswith(PDF_MAGIC):
-        raise NonRetryableJobError("CATALOG_PDF_INVALID")
-
-    directory = ctx.settings.CAD_TEMP_DIRECTORY
-    ref = storage.store_pdf(directory, data)
+    except _InvalidPdfError:
+        raise NonRetryableJobError("CATALOG_PDF_INVALID") from None
     try:
         applied = _apply(ctx, quotation_id, ref, sha256, job.idempotency_key)
     except CommitOutcomeUnknownError:
@@ -114,13 +113,42 @@ def resolve_catalog_pdf(
         logger.error("catalog pdf commit outcome unknown, copy kept", extra={"job_id": str(job.id)})
         raise
     except BaseException:
-        storage.delete_pdf(directory, ref)  # failed before the COMMIT: nothing refers to the copy
+        _delete_quietly(store, ref)  # failed before the COMMIT: nothing refers to the copy
         raise
     if not applied:
-        storage.delete_pdf(directory, ref)  # the quotation already moved: only the new copy goes
+        _delete_quietly(store, ref)  # the quotation already moved: only the new copy goes
         return {"outcome": OUTCOME_SKIPPED}
     logger.info("catalog pdf stored", extra={"job_id": str(job.id), "quotation_id": str(quotation_id)})
     return {"outcome": OUTCOME_FROM_CATALOG, "temp_pdf_ref": ref, "pdf_sha256": sha256, "size_bytes": size}
+
+
+class _InvalidPdfError(Exception):
+    """The catalog bytes verified against the manifest but are not a PDF."""
+
+
+def _copy_to_temporary(
+    store: TempPdfStore, catalog: CatalogService, path: str, size: int, sha256: str
+) -> str:
+    """Put the catalog PDF in the temporary store and return its reference. Size, SHA-256 and ``%PDF-`` are
+    verified before the reference exists.
+
+    A store that can copy inside the provider (``ServerSideCopy``) does it there and verifies the copy. Any
+    other store gets the bytes read from the catalog (verified) and written with ``put``.
+    """
+    if isinstance(store, ServerSideCopy):
+        return store.copy_catalog_object(path, expected_size=size, expected_sha256=sha256)
+    data = catalog.fetch_verified(path, size, sha256)
+    if not data.startswith(PDF_MAGIC):
+        raise _InvalidPdfError()
+    return store.put(data)
+
+
+def _delete_quietly(store: TempPdfStore, ref: str) -> None:
+    """A store failure here must not hide the error being handled; the hourly sweep removes what is left."""
+    try:
+        store.delete(ref)
+    except PdfStoreError:
+        logger.warning("temporary pdf could not be deleted, the sweep will remove it")
 
 
 def _waits_for_pdf(ctx: WorkflowContext, quotation_id: uuid.UUID) -> bool:

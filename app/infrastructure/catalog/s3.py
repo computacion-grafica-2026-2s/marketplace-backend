@@ -67,6 +67,34 @@ def classify_exception(error: Exception) -> CatalogError:
     return CatalogUnavailableError()
 
 
+def build_s3_client(
+    *,
+    endpoint: str,
+    region: str,
+    access_key_id: str,
+    secret_access_key: str,
+    addressing_style: str = "auto",
+) -> Any:
+    """The boto3 S3 client shared by the catalog and the temporary PDF store (same timeouts and retries)."""
+    logging.getLogger("boto3").setLevel(logging.WARNING)
+    logging.getLogger("botocore").setLevel(logging.WARNING)
+    logging.getLogger("urllib3").setLevel(logging.WARNING)
+    return boto3.client(
+        "s3",
+        endpoint_url=endpoint,
+        region_name=region,
+        aws_access_key_id=access_key_id,
+        aws_secret_access_key=secret_access_key,
+        config=Config(
+            signature_version="s3v4",
+            s3={"addressing_style": addressing_style},
+            connect_timeout=CONNECT_TIMEOUT_SECONDS,
+            read_timeout=READ_TIMEOUT_SECONDS,
+            retries={"max_attempts": MAX_ATTEMPTS, "mode": "standard"},
+        ),
+    )
+
+
 class S3CatalogStore:
     def __init__(
         self,
@@ -79,24 +107,14 @@ class S3CatalogStore:
         addressing_style: str = "auto",
         client: Any | None = None,
     ) -> None:
-        logging.getLogger("boto3").setLevel(logging.WARNING)
-        logging.getLogger("botocore").setLevel(logging.WARNING)
-        logging.getLogger("urllib3").setLevel(logging.WARNING)
         self._bucket = bucket
         # ``client`` is injectable so tests can attach a botocore Stubber.
-        self._client = client or boto3.client(
-            "s3",
-            endpoint_url=endpoint,
-            region_name=region,
-            aws_access_key_id=access_key_id,
-            aws_secret_access_key=secret_access_key,
-            config=Config(
-                signature_version="s3v4",
-                s3={"addressing_style": addressing_style},
-                connect_timeout=CONNECT_TIMEOUT_SECONDS,
-                read_timeout=READ_TIMEOUT_SECONDS,
-                retries={"max_attempts": MAX_ATTEMPTS, "mode": "standard"},
-            ),
+        self._client = client or build_s3_client(
+            endpoint=endpoint,
+            region=region,
+            access_key_id=access_key_id,
+            secret_access_key=secret_access_key,
+            addressing_style=addressing_style,
         )
 
     def _read(self, path: str, limit: int) -> bytes:

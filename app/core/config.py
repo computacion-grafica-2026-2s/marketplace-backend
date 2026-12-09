@@ -23,6 +23,8 @@ from pydantic import (
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 TEMPLATE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+TEMP_PDF_PREFIX = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*/")
+BUCKET_NAME = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 PLACEHOLDER_SECRET = "replace_me"
 MIN_PRODUCTION_SECRET_LENGTH = 32
 WEEKDAY_CODES = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
@@ -110,6 +112,14 @@ class Settings(BaseSettings):
     # Lifetime of the presigned GLB and poster URLs.
     CATALOG_URL_TTL_SECONDS: int = Field(default=900, gt=0, le=604800)
 
+    # Where the temporary quotation PDFs wait for the email and the signed download.
+    # directory (default): CAD_TEMP_DIRECTORY, which the backend and both workers must share.
+    # s3: a prefix of the private bucket, so the three processes need no shared disk. Needs all five S3_*
+    # values (the bucket of the catalog, unless TEMP_PDF_S3_BUCKET names another one).
+    TEMP_PDF_STORE: Literal["directory", "s3"] = "directory"
+    TEMP_PDF_S3_PREFIX: str = "tmp/"
+    TEMP_PDF_S3_BUCKET: str | None = None
+
     # Business defaults (docs/00-assumptions.md)
     QUOTATION_VALIDITY_DAYS: int = Field(default=7, gt=0)
     DEFAULT_CURRENCY: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
@@ -140,7 +150,7 @@ class Settings(BaseSettings):
     def _empty_to_none(cls, value: object) -> object:
         return None if value == "" else value
 
-    @field_validator("S3_ENDPOINT", "S3_BUCKET", "S3_REGION", mode="before")
+    @field_validator("S3_ENDPOINT", "S3_BUCKET", "S3_REGION", "TEMP_PDF_S3_BUCKET", mode="before")
     @classmethod
     def _empty_s3_to_none(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
@@ -188,6 +198,25 @@ class Settings(BaseSettings):
             )
         return list(dict.fromkeys(value))
 
+    @field_validator("TEMP_PDF_S3_PREFIX")
+    @classmethod
+    def _temp_pdf_prefix_valid(cls, value: str) -> str:
+        """A prefix that ends with ``/``, stays out of ``catalog/`` and cannot climb out of itself."""
+        if not TEMP_PDF_PREFIX.fullmatch(value) or ".." in value.split("/"):
+            raise ValueError(
+                "must be a key prefix such as 'tmp/' (letters, digits, '.', '_', '-', '/'; ends with '/')"
+            )
+        if value.startswith("catalog/"):
+            raise ValueError("must not be inside 'catalog/' (that prefix belongs to the model catalog)")
+        return value
+
+    @field_validator("TEMP_PDF_S3_BUCKET")
+    @classmethod
+    def _temp_pdf_bucket_valid(cls, value: str | None) -> str | None:
+        if value is not None and not BUCKET_NAME.fullmatch(value):
+            raise ValueError("is not a valid bucket name (3 to 63 lowercase letters, digits, '.' or '-')")
+        return value
+
     @field_validator("WORKING_DAYS")
     @classmethod
     def _working_days_valid(cls, value: list[str]) -> list[str]:
@@ -231,6 +260,31 @@ class Settings(BaseSettings):
         if missing:
             raise ValueError(f"{', '.join(missing)} must be set when CATALOG_ENABLED is true")
         return self
+
+    @model_validator(mode="after")
+    def _temp_pdf_store_settings(self) -> "Settings":
+        """With ``s3`` every S3 value is needed. The message names the variables, never values."""
+        if self.TEMP_PDF_STORE != "s3":
+            return self
+        values: tuple[tuple[str, object], ...] = (
+            ("S3_ENDPOINT", self.S3_ENDPOINT),
+            ("S3_BUCKET", self.S3_BUCKET),
+            ("S3_ACCESS_KEY_ID", self.S3_ACCESS_KEY_ID),
+            ("S3_SECRET_ACCESS_KEY", self.S3_SECRET_ACCESS_KEY),
+            ("S3_REGION", self.S3_REGION),
+        )
+        missing = [name for name, value in values if value is None]
+        if missing:
+            raise ValueError(f"{', '.join(missing)} must be set when TEMP_PDF_STORE is s3")
+        return self
+
+    @property
+    def temp_pdf_s3_bucket(self) -> str:
+        """The bucket of the temporary PDFs: ``TEMP_PDF_S3_BUCKET`` when set, otherwise ``S3_BUCKET``."""
+        bucket = self.TEMP_PDF_S3_BUCKET or self.S3_BUCKET
+        if bucket is None:
+            raise ValueError("S3_BUCKET is not set")
+        return bucket
 
     @property
     def database_url(self) -> str:

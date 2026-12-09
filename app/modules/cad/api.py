@@ -80,10 +80,11 @@ def get_cad_context(
     session: Annotated[Session, Depends(get_session)],
     settings: Annotated[Settings, Depends(get_app_settings)],
     clock: Annotated[Clock, Depends(get_clock)],
+    request: Request,
 ) -> WorkflowContext:
     """Services open their own short transactions: give them a factory bound to the request's engine."""
     factory = sessionmaker(bind=session.get_bind(), autoflush=False, expire_on_commit=False)
-    return WorkflowContext(factory, settings, clock)
+    return WorkflowContext(factory, settings, clock, pdf_store=request.app.state.pdf_store)
 
 
 Context = Annotated[WorkflowContext, Depends(get_cad_context)]
