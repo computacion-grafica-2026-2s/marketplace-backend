@@ -1,18 +1,18 @@
 """Idempotent seed. Run with ``python -m scripts.seed`` (or ``uv run python -m scripts.seed``).
 
-Reference data (every environment): the product catalog (products, parameter definitions, the
-INTERIOR_STUDY components). Sample data (only when ``APP_ENV`` is ``development`` or ``test``): an
-admin user from ``SEED_ADMIN_EMAIL`` and ``SEED_ADMIN_PASSWORD`` when both are set. No sample customer.
+Reference data (every environment): the product catalog (products and parameter definitions). Sample data
+(only when ``APP_ENV`` is ``development`` or ``test``): an admin user from ``SEED_ADMIN_EMAIL`` and
+``SEED_ADMIN_PASSWORD`` when both are set. No sample customer.
 
 EVERY catalog value below is a PLACEHOLDER: no real product data exists yet. The values are
 illustrative and must be replaced by the business before any real use.
 
 Sample master data (development and test only, also PLACEHOLDER): materials with stock and lead times,
-prices, the table and chair production operations of docs/phase1/02-bom-operations-dag.md, a procedure
-(operations, dependencies and material formulas) for each of the other 7 sellable products, a transport rate
-for CO and pricing parameters. Stock,
-prices, rates and parameters are created when missing and never overwritten (they belong to the admin
-once they exist). Operations and their links follow the seed values like the catalog does.
+prices, a procedure (operations, dependencies and material formulas) for each sellable product, a transport
+rate for CO and pricing parameters. The formulas of the 3D products read the ENUM options as booleans
+(``p.<parameter>_<option>``). Stock, prices, rates and parameters are created when missing and never
+overwritten (they belong to the admin once they exist). Operations and their links follow the seed values
+like the catalog does.
 
 Rows are upserted by ``code`` (products), ``(product, name)`` (parameters, components) or email
 (admin), so running the seed twice creates no duplicates. A row that exists is updated to the values
@@ -22,6 +22,7 @@ below; rows that are not listed here are left alone. An existing admin account i
 import logging
 import secrets
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -29,7 +30,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.core.config import Settings, load_settings_or_exit
 from app.core.database import get_session_factory
@@ -91,121 +92,54 @@ def _d(value: str) -> Decimal:
 
 
 CATALOG: list[ProductSpec] = [
-    # Componentes primero: ESTUDIO_INTERIOR los referencia (codes internos, el cliente no los ve).
-    ProductSpec(
-        code="TABLE",
-        name="Mesa",
-        description=f"Componente PLACEHOLDER del estudio interior. {PLACEHOLDER_NOTE}",
-        product_type="COMPONENT",
-    ),
-    ProductSpec(
-        code="CHAIR",
-        name="Silla",
-        description=f"Componente PLACEHOLDER del estudio interior. {PLACEHOLDER_NOTE}",
-        product_type="COMPONENT",
-    ),
     # ---------------- Categoría: Mueble interior ----------------
+    # One product per template (CONTRATO_CATALOGO_3D.md section 4). Values, labels and descriptions come from
+    # the generator of the cad-worker repo (tools/model-generators/interior: PARAMETERS, PARAMETER_LABELS,
+    # OPTION_LABELS). The same domain is kept in tests/fixtures/catalog_domains.json (see the README).
     ProductSpec(
-        code="INTERIOR_STUDY",
-        name="Estudio interior",
-        description=f"Mesa de estudio con silla. {PLACEHOLDER_NOTE}",
+        code="INTERIOR_DESK_3D",
+        name="Escritorio de estudio con silla",
+        description=(
+            "Escritorio de estudio con su silla. Se elige el ancho del escritorio (120, 140 o 160 cm), "
+            f"si lleva cajonera con cajón y el acabado de la madera. {PLACEHOLDER_NOTE}"
+        ),
         product_type="SELLABLE",
         category="MUEBLE_INTERIOR",
         template_id="interior-study",
         parameters=[
             ParamSpec(
-                "table_width",
-                "Ancho de la mesa",
-                "NUMBER",
-                "Table_Width",
-                default_value=1200,
-                min_value=_d("800"),
-                max_value=_d("2000"),
-                step_value=_d("10"),
-                unit="mm",
-            ),
-            ParamSpec(
-                "wood_finish",
-                "Acabado de madera",
+                "ancho",
+                "Ancho del escritorio",
                 "ENUM",
-                "Wood_Finish",
-                default_value="oak",
+                "Ancho",
+                default_value="140",
                 options=[
-                    {"value": "oak", "label": "Roble"},
-                    {"value": "walnut", "label": "Nogal"},
+                    {"value": "120", "label": "120 cm"},
+                    {"value": "140", "label": "140 cm"},
+                    {"value": "160", "label": "160 cm"},
                 ],
             ),
             ParamSpec(
-                "has_drawer",
+                "cajon",
                 "Cajón",
-                "BOOLEAN",
-                "Has_Drawer",
-                default_value=False,
-                is_required=False,
-            ),
-        ],
-        components=[ComponentSpec("table", "TABLE"), ComponentSpec("chair", "CHAIR")],
-    ),
-    ProductSpec(
-        code="INTERIOR_COMPACT",
-        name="Escritorio compacto",
-        description=f"Escritorio compacto para espacios pequeños. {PLACEHOLDER_NOTE}",
-        product_type="SELLABLE",
-        category="MUEBLE_INTERIOR",
-        template_id="interior-study",
-        parameters=[
-            ParamSpec(
-                "table_width",
-                "Ancho de la mesa",
-                "NUMBER",
-                "Table_Width",
-                default_value=900,
-                min_value=_d("800"),
-                max_value=_d("2000"),
-                step_value=_d("10"),
-                unit="mm",
-            ),
-            ParamSpec(
-                "wood_finish",
-                "Acabado de madera",
                 "ENUM",
-                "Wood_Finish",
-                default_value="oak",
+                "Cajon",
+                default_value="sin",
                 options=[
-                    {"value": "oak", "label": "Roble"},
-                    {"value": "walnut", "label": "Nogal"},
+                    {"value": "sin", "label": "Sin cajón"},
+                    {"value": "con", "label": "Con cajón"},
                 ],
             ),
-        ],
-    ),
-    ProductSpec(
-        code="INTERIOR_WIDE",
-        name="Mesa amplia",
-        description=f"Mesa de estudio amplia. {PLACEHOLDER_NOTE}",
-        product_type="SELLABLE",
-        category="MUEBLE_INTERIOR",
-        template_id="interior-study",
-        parameters=[
             ParamSpec(
-                "table_width",
-                "Ancho de la mesa",
-                "NUMBER",
-                "Table_Width",
-                default_value=1600,
-                min_value=_d("800"),
-                max_value=_d("2000"),
-                step_value=_d("10"),
-                unit="mm",
-            ),
-            ParamSpec(
-                "wood_finish",
-                "Acabado de madera",
+                "acabado",
+                "Acabado",
                 "ENUM",
-                "Wood_Finish",
-                default_value="walnut",
+                "Acabado",
+                default_value="roble",
                 options=[
-                    {"value": "oak", "label": "Roble"},
-                    {"value": "walnut", "label": "Nogal"},
+                    {"value": "roble", "label": "Roble"},
+                    {"value": "nogal", "label": "Nogal"},
+                    {"value": "blanco", "label": "Blanco"},
                 ],
             ),
         ],
@@ -448,6 +382,11 @@ CATALOG: list[ProductSpec] = [
 # Products replaced by the 3D catalog products. They are kept (quotations may reference them) but hidden from
 # the public endpoints: is_active=false. Their parameters and operations stay as they are.
 RETIRED_PRODUCT_CODES: tuple[str, ...] = (
+    "INTERIOR_STUDY",
+    "INTERIOR_COMPACT",
+    "INTERIOR_WIDE",
+    "TABLE",
+    "CHAIR",
     "EXTERIOR_STUDY",
     "EXTERIOR_PERGOLA",
     "EXTERIOR_GAZEBO",
@@ -576,47 +515,42 @@ MATERIALS: list[MaterialSpec] = [
     MaterialSpec(
         "MUSIC_MECHANISM", "Mecanismo musical (PLACEHOLDER)", "unit", _d("10"), _d("7"), _d("15.00")
     ),
+    MaterialSpec("STEEL_TUBE", "Tubo de acero (PLACEHOLDER)", "m", _d("80"), _d("6"), _d("6.50")),
+    MaterialSpec(
+        "ANTICORROSIVE_PAINT", "Pintura anticorrosiva (PLACEHOLDER)", "l", _d("10"), _d("3"), _d("11.00")
+    ),
+    MaterialSpec("UMBRELLA_RIB", "Varilla de sombrilla (PLACEHOLDER)", "unit", _d("40"), _d("4"), _d("2.00")),
+    MaterialSpec("CANOPY_FABRIC", "Tela de sombrilla (PLACEHOLDER)", "m2", _d("20"), _d("5"), _d("7.00")),
+    MaterialSpec("UMBRELLA_POLE", "Mástil de sombrilla (PLACEHOLDER)", "unit", _d("8"), _d("5"), _d("14.00")),
+    MaterialSpec("SOLID_WOOD", "Madera maciza (PLACEHOLDER)", "m", _d("60"), _d("4"), _d("6.00")),
+    MaterialSpec("OAK_VENEER", "Chapa de roble (PLACEHOLDER)", "m2", _d("10"), _d("5"), _d("30.00")),
+    MaterialSpec("WALNUT_VENEER", "Chapa de nogal (PLACEHOLDER)", "m2", _d("10"), _d("5"), _d("42.00")),
+    MaterialSpec("WHITE_LAMINATE", "Laminado blanco (PLACEHOLDER)", "m2", _d("10"), _d("3"), _d("14.00")),
+    MaterialSpec("DRAWER_RUNNER", "Par de correderas (PLACEHOLDER)", "unit", _d("20"), _d("5"), _d("8.00")),
+    MaterialSpec("DRAWER_HANDLE", "Tirador de cajón (PLACEHOLDER)", "unit", _d("20"), _d("3"), _d("2.50")),
+    MaterialSpec(
+        "UPHOLSTERY_FABRIC", "Tela de tapicería (PLACEHOLDER)", "m2", _d("10"), _d("4"), _d("10.00")
+    ),
     MaterialSpec("FRAME_PLATE", "Placa para chasis (PLACEHOLDER)", "m2", _d("2"), _d("5"), _d("60.00")),
     MaterialSpec(
         "DRONE_HARDWARE", "Tornillería de chasis (PLACEHOLDER)", "unit", _d("400"), _d("2"), _d("0.20")
     ),
 ]
 
-OPERATIONS: list[OperationSpec] = [
-    OperationSpec(
-        "TABLE",
-        "T1 Table fabrication",
-        "FABRICATION",
-        _d("5"),
-        materials=(("WOOD_TABLE", "p.table_width * 0.01"),),
-    ),
-    OperationSpec("CHAIR", "C1 Chair fabrication", "FABRICATION", _d("3"), materials=(("WOOD_CHAIR", "4"),)),
-    OperationSpec(
-        "INTERIOR_STUDY",
-        "F1 Final assembly",
-        "ASSEMBLY",
-        _d("1"),
-        materials=(("FASTENERS", "16"),),
-        component_inputs=("table", "chair"),
-        sequence_hint=10,
-    ),
-    OperationSpec("INTERIOR_STUDY", "F2 Packaging", "PACKAGING", _d("1"), sequence_hint=20),
-    OperationSpec(
-        "INTERIOR_STUDY",
-        "F3 Transportation",
-        "TRANSPORTATION",
-        None,
-        duration_source="TRANSPORT_RATE",
-        sequence_hint=30,
-    ),
-]
+OPERATIONS: list[OperationSpec] = []
 # (product code, predecessor name, successor name)
-DEPENDENCIES: list[tuple[str, str, str]] = [
-    ("INTERIOR_STUDY", "F1 Final assembly", "F2 Packaging"),
-    ("INTERIOR_STUDY", "F2 Packaging", "F3 Transportation"),
-]
-# Names of the generic chain that earlier seed versions created for the 7 products below.
+DEPENDENCIES: list[tuple[str, str, str]] = []
+# Names of the generic chain that earlier seed versions created for the sellable products below.
 LEGACY_OPERATION_NAMES = ("Assembly (PLACEHOLDER)", "Packaging (PLACEHOLDER)", "Transportation (PLACEHOLDER)")
+# Operations and links that an earlier version of the seed created for the 3D products and that the
+# current procedures replace. Only these are deleted: steps an admin added by hand are left alone.
+STALE_OPERATIONS: tuple[tuple[str, str], ...] = (
+    ("MUSIC_BOX_3D", "Corte y fresado de la caja"),
+    ("MUSIC_BOX_3D", "Grabado láser del diseño"),
+)
+STALE_DEPENDENCIES: tuple[tuple[str, str, str], ...] = (
+    ("EXTERIOR_TABLE_3D", "Corte de vigas y tableros", "Tratamiento para intemperie"),
+)
 
 
 def _procedure(
@@ -639,53 +573,20 @@ def _shipping(code: str, *, packaging_days: str = "1") -> list[OperationSpec]:
     ]
 
 
-# Procedures of the other 7 sellable products, by category (PLACEHOLDER durations and formulas, to be
-# replaced by the business). Each one is a DAG that ends in exactly one TRANSPORTATION after PACKAGING
-# (rule V5). Material formulas read the product parameters, so a larger configuration needs more material
-# and, when stock runs short, adds a procurement step: that is how the configuration changes the time.
-# Parallel branches (for example the roof of the garden products) run at the same time, and conditional
-# steps (engraving, arm reinforcement, balance check) only exist when their condition is true.
+# Procedures of the sellable products (PLACEHOLDER durations and formulas, to be replaced by the business).
+# Each one is a DAG that ends in exactly one TRANSPORTATION after PACKAGING (rule V5).
+#
+# ENUM options are booleans in the formulas: ``p.<parameter>_<option>`` is true for the chosen option and
+# false for the others (README, "ENUM options in formulas"). A boolean counts as 1 or 0 in arithmetic, so a
+# quantity can be a sum of ``p.option * amount`` terms, and a condition can be ``p.option`` or
+# ``not (p.a or p.b)``. A step that only exists for some options has a condition; when it is false the step
+# disappears and its neighbours are joined, so a configuration changes the materials, the labor days and
+# the length of the critical path.
 
-# ---- Mueble interior: cut boards, varnish, assemble.
-for _code, _cut_days, _board_factor in (
-    ("INTERIOR_COMPACT", "1", "0.0012"),
-    ("INTERIOR_WIDE", "2", "0.0015"),
-):
-    _procedure(
-        _code,
-        [
-            OperationSpec(
-                _code,
-                "Corte de tableros",
-                "FABRICATION",
-                _d(_cut_days),
-                materials=(("WOOD_BOARD", f"p.table_width * {_board_factor}"),),
-                sequence_hint=10,
-            ),
-            OperationSpec(
-                _code,
-                "Lijado y barnizado",
-                "FABRICATION",
-                _d("1"),
-                materials=(("VARNISH", "p.table_width * 0.0005"),),
-                sequence_hint=20,
-            ),
-            OperationSpec(
-                _code, "Ensamble", "ASSEMBLY", _d("1"), materials=(("FASTENERS", "12"),), sequence_hint=30
-            ),
-            *_shipping(_code),
-        ],
-        [
-            ("Corte de tableros", "Lijado y barnizado"),
-            ("Lijado y barnizado", "Ensamble"),
-            ("Ensamble", "Empaque"),
-            ("Empaque", "Transporte"),
-        ],
-    )
-
-# ---- Mueble exterior: the structure and the umbrella are made in parallel, then assembled and anchored.
-# The quantities are constants: the formula engine only receives NUMBER, INTEGER and BOOLEAN values, so the
-# ENUM parameters (forma, capacidad, sombrilla, acabado) cannot change quantities or steps yet.
+# ---- Mueble exterior. Capacity in people, the same for every option of ``capacidad``.
+_PEOPLE = "(4 * p.capacidad_4 + 6 * p.capacidad_6 + 8 * p.capacidad_8)"
+_HEXAGON = "p.forma_hexagonal"  # 1 for the hexagonal table: more legs and mitre cuts
+_WITH_UMBRELLA = "(1 - p.sombrilla_ninguna)"  # 1 when there is an umbrella (abierta or cerrada)
 _EXTERIOR = "EXTERIOR_TABLE_3D"
 _procedure(
     _EXTERIOR,
@@ -695,70 +596,148 @@ _procedure(
             "Corte de vigas y tableros",
             "FABRICATION",
             _d("2"),
-            materials=(("TREATED_TIMBER", "24"),),
+            materials=(("TREATED_TIMBER", f"(6 + 2.5 * {_PEOPLE}) * (1 + 0.15 * {_HEXAGON})"),),
             sequence_hint=10,
+            condition_expr="p.acabado_madera",
+        ),
+        OperationSpec(
+            _EXTERIOR,
+            "Corte y soldadura de tubos",
+            "FABRICATION",
+            _d("3"),
+            materials=(
+                ("STEEL_TUBE", f"(5 + 2 * {_PEOPLE}) * (1 + 0.15 * {_HEXAGON})"),
+                ("TREATED_TIMBER", f"0.6 * {_PEOPLE}"),  # slats of the seats and the top
+            ),
+            sequence_hint=12,
+            condition_expr="p.acabado_acero",
+        ),
+        OperationSpec(
+            _EXTERIOR,
+            "Cortes a inglete del hexágono",
+            "FABRICATION",
+            _d("1"),
+            sequence_hint=14,
+            condition_expr="p.forma_hexagonal",
         ),
         OperationSpec(
             _EXTERIOR,
             "Tratamiento para intemperie",
             "FABRICATION",
             _d("2"),
-            materials=(("VARNISH", "1.5"),),
+            materials=(("VARNISH", f"0.25 * {_PEOPLE} * (1 + 0.15 * {_HEXAGON})"),),
             sequence_hint=20,
+            condition_expr="p.acabado_madera",
+        ),
+        OperationSpec(
+            _EXTERIOR,
+            "Pintura anticorrosiva",
+            "FABRICATION",
+            _d("1"),
+            materials=(("ANTICORROSIVE_PAINT", f"0.15 * {_PEOPLE}"),),
+            sequence_hint=22,
+            condition_expr="p.acabado_acero",
         ),
         OperationSpec(
             _EXTERIOR,
             "Fabricación de la sombrilla",
             "FABRICATION",
             _d("2"),
-            materials=(("ROOF_PANEL", "4"),),
+            materials=(
+                ("UMBRELLA_RIB", "8"),
+                ("CANOPY_FABRIC", "3 * p.capacidad_4 + 4 * p.capacidad_6 + 5 * p.capacidad_8"),
+                ("UMBRELLA_POLE", "1"),
+            ),
             sequence_hint=30,
+            condition_expr="not p.sombrilla_ninguna",
+        ),
+        OperationSpec(
+            _EXTERIOR,
+            "Ensamble de bancas adicionales",
+            "ASSEMBLY",
+            _d("1"),
+            materials=(("FASTENERS", "16"),),
+            sequence_hint=35,
+            condition_expr="p.capacidad_8",
         ),
         OperationSpec(
             _EXTERIOR,
             "Ensamble y anclaje",
             "ASSEMBLY",
             _d("2"),
-            materials=(("ANCHOR", "4"), ("FASTENERS", "80")),
+            materials=(
+                ("ANCHOR", f"4 + 2 * {_HEXAGON} + {_WITH_UMBRELLA}"),
+                ("FASTENERS", f"20 + 10 * {_PEOPLE} + 8 * {_WITH_UMBRELLA}"),
+            ),
             sequence_hint=40,
         ),
         *_shipping(_EXTERIOR),
     ],
     [
-        ("Corte de vigas y tableros", "Tratamiento para intemperie"),
-        ("Tratamiento para intemperie", "Ensamble y anclaje"),
+        ("Corte de vigas y tableros", "Cortes a inglete del hexágono"),
+        ("Corte y soldadura de tubos", "Cortes a inglete del hexágono"),
+        ("Cortes a inglete del hexágono", "Tratamiento para intemperie"),
+        ("Cortes a inglete del hexágono", "Pintura anticorrosiva"),
+        ("Tratamiento para intemperie", "Ensamble de bancas adicionales"),
+        ("Pintura anticorrosiva", "Ensamble de bancas adicionales"),
+        ("Ensamble de bancas adicionales", "Ensamble y anclaje"),
         ("Fabricación de la sombrilla", "Ensamble y anclaje"),
         ("Ensamble y anclaje", "Empaque"),
         ("Empaque", "Transporte"),
     ],
 )
 
-# ---- Caja musical: the box and the mechanism are prepared in parallel. Same constant-formula limit.
+# ---- Caja musical: the box is cut by size, the lid is engraved (more time for the detailed designs), the
+# mechanism is prepared in parallel and everything is assembled.
 _MUSIC_BOX = "MUSIC_BOX_3D"
+_BOX_SIZES = (  # (option, label, days, kg of wood)
+    ("pequeno", "pequeña", "0.5", "0.6"),
+    ("mediano", "mediana", "1", "1.2"),
+    ("grande", "grande", "1.5", "2.2"),
+)
+_DETAILED_DESIGNS = "p.diseno_llamas or p.diseno_mandala"
+_ENGRAVINGS = ("Grabado láser (diseño sencillo)", "Grabado láser (diseño detallado)")
+_CUT_TO_ENGRAVING = [
+    (f"Corte y fresado ({label})", engraving) for _, label, _, _ in _BOX_SIZES for engraving in _ENGRAVINGS
+]
+_VARNISH_BY_SIZE = "0.03 * p.tamano_pequeno + 0.05 * p.tamano_mediano + 0.09 * p.tamano_grande"
 _procedure(
     _MUSIC_BOX,
     [
-        OperationSpec(
-            _MUSIC_BOX,
-            "Corte y fresado de la caja",
-            "FABRICATION",
-            _d("1"),
-            materials=(("FINE_WOOD", "1.2"),),
-            sequence_hint=10,
+        *(
+            OperationSpec(
+                _MUSIC_BOX,
+                f"Corte y fresado ({label})",
+                "FABRICATION",
+                _d(days),
+                materials=(("FINE_WOOD", wood),),
+                sequence_hint=10,
+                condition_expr=f"p.tamano_{option}",
+            )
+            for option, label, days, wood in _BOX_SIZES
         ),
         OperationSpec(
             _MUSIC_BOX,
-            "Grabado láser del diseño",
+            "Grabado láser (diseño sencillo)",
             "FABRICATION",
             _d("1"),
             sequence_hint=20,
+            condition_expr=f"not ({_DETAILED_DESIGNS})",
+        ),
+        OperationSpec(
+            _MUSIC_BOX,
+            "Grabado láser (diseño detallado)",
+            "FABRICATION",
+            _d("2"),
+            sequence_hint=22,
+            condition_expr=_DETAILED_DESIGNS,
         ),
         OperationSpec(
             _MUSIC_BOX,
             "Lacado",
             "FABRICATION",
             _d("1"),
-            materials=(("VARNISH", "0.05"),),
+            materials=(("VARNISH", _VARNISH_BY_SIZE),),
             sequence_hint=30,
         ),
         OperationSpec(
@@ -774,17 +753,105 @@ _procedure(
             "Montaje del mecanismo",
             "ASSEMBLY",
             _d("1"),
-            materials=(("FASTENERS", "4"),),
+            materials=(("FASTENERS", "4 + 2 * p.tamano_grande"),),
             sequence_hint=50,
         ),
         *_shipping(_MUSIC_BOX),
     ],
     [
-        ("Corte y fresado de la caja", "Grabado láser del diseño"),
-        ("Grabado láser del diseño", "Lacado"),
+        *_CUT_TO_ENGRAVING,
+        ("Grabado láser (diseño sencillo)", "Lacado"),
+        ("Grabado láser (diseño detallado)", "Lacado"),
         ("Lacado", "Montaje del mecanismo"),
         ("Afinación del mecanismo", "Montaje del mecanismo"),
         ("Montaje del mecanismo", "Empaque"),
+        ("Empaque", "Transporte"),
+    ],
+)
+
+# ---- Escritorio de estudio con silla. ``_WIDTH_M`` is the desk width in metres (120, 140 or 160 cm).
+_WIDTH_M = "(1.2 * p.ancho_120 + 1.4 * p.ancho_140 + 1.6 * p.ancho_160)"
+_DESK = "INTERIOR_DESK_3D"
+_procedure(
+    _DESK,
+    [
+        OperationSpec(
+            _DESK,
+            "Corte de tablero y largueros",
+            "FABRICATION",
+            _d("1"),
+            materials=(
+                ("WOOD_BOARD", f"0.6 * {_WIDTH_M}"),  # top: width x 600 mm
+                ("SOLID_WOOD", f"3.86 + {_WIDTH_M}"),  # 4 legs of 715 mm and the rails
+            ),
+            sequence_hint=10,
+        ),
+        OperationSpec(
+            _DESK,
+            "Refuerzo central del tablero",
+            "FABRICATION",
+            _d("0.5"),
+            materials=(("SOLID_WOOD", "0.8"),),
+            sequence_hint=12,
+            condition_expr="p.ancho_160",
+        ),
+        OperationSpec(
+            _DESK,
+            "Acabado de la superficie",
+            "FABRICATION",
+            _d("1"),
+            materials=(
+                ("OAK_VENEER", f"p.acabado_roble * 0.6 * {_WIDTH_M}"),
+                ("WALNUT_VENEER", f"p.acabado_nogal * 0.6 * {_WIDTH_M}"),
+                ("WHITE_LAMINATE", f"p.acabado_blanco * 0.6 * {_WIDTH_M}"),
+                ("VARNISH", f"(p.acabado_roble + p.acabado_nogal) * 0.2 * {_WIDTH_M}"),
+            ),
+            sequence_hint=20,
+        ),
+        OperationSpec(
+            _DESK,
+            "Fabricación de la cajonera",
+            "FABRICATION",
+            _d("1.5"),
+            materials=(("WOOD_BOARD", "0.9"),),  # drawer unit 300 x 500 x 170 mm with its front
+            sequence_hint=25,
+            condition_expr="p.cajon_con",
+        ),
+        OperationSpec(
+            _DESK,
+            "Fabricación de la silla",
+            "FABRICATION",
+            _d("1"),
+            materials=(("STEEL_TUBE", "2.4"), ("UPHOLSTERY_FABRIC", "0.6"), ("WOOD_BOARD", "0.3")),
+            sequence_hint=28,
+        ),
+        OperationSpec(
+            _DESK,
+            "Ensamble del escritorio y la silla",
+            "ASSEMBLY",
+            _d("1"),
+            materials=(("FASTENERS", "24"),),
+            sequence_hint=40,
+        ),
+        OperationSpec(
+            _DESK,
+            "Instalación del cajón y el tirador",
+            "ASSEMBLY",
+            _d("0.5"),
+            materials=(("DRAWER_RUNNER", "1"), ("DRAWER_HANDLE", "1"), ("FASTENERS", "12")),
+            sequence_hint=45,
+            condition_expr="p.cajon_con",
+        ),
+        *_shipping(_DESK),
+    ],
+    [
+        ("Corte de tablero y largueros", "Refuerzo central del tablero"),
+        ("Refuerzo central del tablero", "Acabado de la superficie"),
+        ("Acabado de la superficie", "Ensamble del escritorio y la silla"),
+        ("Fabricación de la cajonera", "Instalación del cajón y el tirador"),
+        ("Fabricación de la silla", "Ensamble del escritorio y la silla"),
+        ("Ensamble del escritorio y la silla", "Instalación del cajón y el tirador"),
+        ("Instalación del cajón y el tirador", "Empaque"),
         ("Empaque", "Transporte"),
     ],
 )
@@ -970,7 +1037,7 @@ def _remove_legacy_operations(session: Session, products: dict[str, Product]) ->
     operation cascades to its dependencies and material links. Quotations keep their own snapshot, so
     nothing else references these rows.
     """
-    codes = {spec.product_code for spec in OPERATIONS} - {"TABLE", "CHAIR", "INTERIOR_STUDY"}
+    codes = {spec.product_code for spec in OPERATIONS}
     ids = [products[code].id for code in codes if code in products]
     for row in session.scalars(
         select(ProductionOperation).where(
@@ -981,12 +1048,55 @@ def _remove_legacy_operations(session: Session, products: dict[str, Product]) ->
     session.flush()
 
 
-def _seed_operations(session: Session) -> None:
+def _remove_stale_steps(session: Session, products: dict[str, Product]) -> None:
+    """Deletes the steps and links listed in ``STALE_OPERATIONS`` and ``STALE_DEPENDENCIES``."""
+    for code, name in STALE_OPERATIONS:
+        product = products.get(code)
+        if product is None:
+            continue
+        for row in session.scalars(
+            select(ProductionOperation).where(
+                ProductionOperation.product_id == product.id, ProductionOperation.name == name
+            )
+        ):
+            session.delete(row)
+    session.flush()
+    for code, predecessor, successor in STALE_DEPENDENCIES:
+        product = products.get(code)
+        if product is None:
+            continue
+        pred = aliased(ProductionOperation)
+        succ = aliased(ProductionOperation)
+        for link in session.scalars(
+            select(OperationDependency)
+            .join(pred, OperationDependency.predecessor_operation_id == pred.id)
+            .join(succ, OperationDependency.successor_operation_id == succ.id)
+            .where(
+                pred.product_id == product.id,
+                succ.product_id == product.id,
+                pred.name == predecessor,
+                succ.name == successor,
+            )
+        ):
+            session.delete(link)
+    session.flush()
+
+
+def _seed_operations(
+    session: Session,
+    operation_specs: Sequence[OperationSpec] | None = None,
+    dependency_specs: Sequence[tuple[str, str, str]] | None = None,
+) -> None:
+    """Upserts the operations, their materials and the links (the module lists unless others are given)."""
+    operation_specs = OPERATIONS if operation_specs is None else operation_specs
+    dependency_specs = DEPENDENCIES if dependency_specs is None else dependency_specs
     products = {p.code: p for p in session.scalars(select(Product))}
     materials = {m.code: m for m in session.scalars(select(Material))}
-    _remove_legacy_operations(session, products)
+    if operation_specs is OPERATIONS:
+        _remove_legacy_operations(session, products)
+        _remove_stale_steps(session, products)
     operations: dict[tuple[str, str], ProductionOperation] = {}
-    for spec in OPERATIONS:
+    for spec in operation_specs:
         product = products[spec.product_code]
         row = session.scalar(
             select(ProductionOperation).where(
@@ -1031,7 +1141,7 @@ def _seed_operations(session: Session) -> None:
             )
             if exists is None:
                 session.add(OperationComponentInput(operation_id=row.id, product_component_id=component.id))
-    for product_code, predecessor, successor in DEPENDENCIES:
+    for product_code, predecessor, successor in dependency_specs:
         pred, succ = operations[(product_code, predecessor)], operations[(product_code, successor)]
         exists = session.scalar(
             select(OperationDependency.id).where(

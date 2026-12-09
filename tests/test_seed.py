@@ -4,7 +4,6 @@ import os
 import subprocess
 import sys
 from collections.abc import Iterator
-from decimal import Decimal
 
 import pytest
 from pydantic import SecretStr
@@ -21,22 +20,20 @@ from scripts import seed
 from tests import db_utils
 
 SELLABLE_CODES = {
-    "INTERIOR_STUDY",
-    "INTERIOR_COMPACT",
-    "INTERIOR_WIDE",
+    "INTERIOR_DESK_3D",
     "EXTERIOR_TABLE_3D",
     "MUSIC_BOX_3D",
     "DRONE_CHASSIS",
     "DRONE_CHASSIS_LIGHT",
     "DRONE_CHASSIS_HEAVY",
 }
-COMPONENT_CODES = {"TABLE", "CHAIR"}
+COMPONENT_CODES: set[str] = set()  # the table and chair example left the seed (see tests/legacy_interior.py)
 # Every sellable product maps to one of these four Inventor templates (variants share a template).
 VALID_TEMPLATE_IDS = {"interior-study", "exterior-study", "music-box", "drone-chassis"}
-# Catalog totals (8 sellable + 2 components, and the parameters across all of them).
-TOTAL_PRODUCTS = 10
-TOTAL_PARAMETERS = 22
-TOTAL_COMPONENTS = 2
+# Catalog totals (6 sellable products, and the parameters across all of them).
+TOTAL_PRODUCTS = 6
+TOTAL_PARAMETERS = 18
+TOTAL_COMPONENTS = 0
 ADMIN_EMAIL = "seed-admin@example.invalid"
 ADMIN_PASSWORD = "a-long-seed-password"
 
@@ -105,33 +102,15 @@ def test_catalog_content(empty_db: URL) -> None:
                 session.scalars(select(ProductParameter).where(ProductParameter.product_id == product.id))
             )
             assert 2 <= len(params) <= 4
-        for code in ("TABLE", "CHAIR"):
-            assert products[code].product_type == "COMPONENT"
-            assert products[code].inventor_template_id is None
-            assert "PLACEHOLDER" in (products[code].description or "")
         types = {p.data_type for p in session.scalars(select(ProductParameter))}
-        assert {"ENUM", "BOOLEAN", "NUMBER", "INTEGER"} <= types
-        width = session.scalar(
-            select(ProductParameter).where(
-                ProductParameter.product_id == products["INTERIOR_STUDY"].id,
-                ProductParameter.name == "table_width",
-            )
+        assert {"ENUM", "NUMBER", "INTEGER"} <= types
+        desk = products["INTERIOR_DESK_3D"]
+        assert (desk.name, desk.category, desk.inventor_template_id) == (
+            "Escritorio de estudio con silla",
+            "MUEBLE_INTERIOR",
+            "interior-study",
         )
-        assert width is not None
-        assert (width.data_type, width.min_value, width.max_value, width.step_value, width.unit) == (
-            "NUMBER",
-            Decimal("800"),
-            Decimal("2000"),
-            Decimal("10"),
-            "mm",
-        )
-        assert (width.default_value, width.inventor_parameter_name) == (1200, "Table_Width")
-        components = list(session.scalars(select(ProductComponent)))
-        assert {(c.name, c.quantity_formula, c.parent_product_id) for c in components} == {
-            ("table", "1", products["INTERIOR_STUDY"].id),
-            ("chair", "1", products["INTERIOR_STUDY"].id),
-        }
-        assert {c.component_product_id for c in components} == {products["TABLE"].id, products["CHAIR"].id}
+        assert session.scalar(select(func.count()).select_from(ProductComponent)) == 0
         # Nothing beyond the catalog: no materials, operations, prices, rates.
         for table in (
             "materials",
@@ -189,6 +168,11 @@ def test_3d_catalog_products_have_the_contract_parameters(empty_db: URL) -> None
                 "diseno": ["abanico", "floral", "llamas", "mandala", "rombos"],
                 "tamano": ["pequeno", "mediano", "grande"],
             },
+            "INTERIOR_DESK_3D": {
+                "ancho": ["120", "140", "160"],
+                "cajon": ["sin", "con"],
+                "acabado": ["roble", "nogal", "blanco"],
+            },
             "EXTERIOR_TABLE_3D": {
                 "forma": ["rectangular", "hexagonal"],
                 "capacidad": ["4", "6", "8"],
@@ -217,16 +201,53 @@ def test_seed_updates_changed_rows_instead_of_duplicating(empty_db: URL) -> None
     with Session(engine) as session:
         seed.seed_reference_data(session)
         session.commit()
-        table = session.scalar(select(Product).where(Product.code == "TABLE"))
-        assert table is not None
-        table.name = "Edited by hand"
+        desk = session.scalar(select(Product).where(Product.code == "INTERIOR_DESK_3D"))
+        assert desk is not None
+        desk.name = "Edited by hand"
         session.commit()
         seed.seed_reference_data(session)
         session.commit()
-        session.refresh(table)
-        assert table.name == "Mesa"
+        session.refresh(desk)
+        assert desk.name == "Escritorio de estudio con silla"
         assert counts(session)["products"] == TOTAL_PRODUCTS
     engine.dispose()
+
+
+SEEDED_TABLES = (
+    "products",
+    "product_parameters",
+    "product_components",
+    "materials",
+    "material_prices",
+    "pricing_parameters",
+    "transport_rates",
+    "production_operations",
+    "operation_materials",
+    "operation_dependencies",
+)
+
+
+def table_rows(session: Session) -> dict[str, list[tuple[object, ...]]]:
+    """Every column of every seeded table, in a stable order (timestamps included)."""
+    return {
+        table: [tuple(row) for row in session.execute(text(f"SELECT * FROM {table} ORDER BY id::text"))]
+        for table in SEEDED_TABLES
+    }
+
+
+def test_a_second_full_seed_changes_nothing(empty_db: URL, settings: Settings) -> None:
+    """Reference and sample data: no row is added, updated (``updated_at`` included) or deleted."""
+    configured = make_settings(settings, APP_ENV="test")
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        seed.run(session, configured)
+        first = table_rows(session)
+    with Session(engine) as session:
+        seed.run(session, configured)
+        second = table_rows(session)
+    engine.dispose()
+    assert first == second
+    assert len(first["production_operations"]) > 30  # the comparison is not vacuous
 
 
 def test_sample_data_creates_admin_once(empty_db: URL, settings: Settings) -> None:

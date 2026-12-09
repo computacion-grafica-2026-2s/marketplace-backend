@@ -21,9 +21,7 @@ from tests import db_utils
 from tests.test_configuration_domain import cad_job, schema_errors
 
 SELLABLE = {
-    "INTERIOR_STUDY",
-    "INTERIOR_COMPACT",
-    "INTERIOR_WIDE",
+    "INTERIOR_DESK_3D",
     "EXTERIOR_TABLE_3D",
     "MUSIC_BOX_3D",
     "DRONE_CHASSIS",
@@ -94,7 +92,7 @@ def test_list_returns_exactly_the_sellable_products(client: TestClient, auth: di
     body = response.json()
     assert {p["code"] for p in body} == SELLABLE
     assert len(body) == len(SELLABLE)
-    assert {"TABLE", "CHAIR"}.isdisjoint(p["code"] for p in body)
+    assert set(seed.RETIRED_PRODUCT_CODES).isdisjoint(p["code"] for p in body)
     assert set(body[0]) == {"id", "code", "name", "description", "category", "image_reference"}
     assert all("PLACEHOLDER" in p["description"] for p in body)
 
@@ -151,25 +149,35 @@ def test_retired_products_are_hidden_from_the_public_endpoints(
 
 
 def test_get_product(client: TestClient, auth: dict[str, str], db: Session) -> None:
-    pid = product_id(db, "INTERIOR_STUDY")
+    pid = product_id(db, "INTERIOR_DESK_3D")
     response = client.get(f"{PRODUCTS}/{pid}", headers=auth)
     assert response.status_code == 200
     assert response.json()["id"] == pid
-    assert response.json()["code"] == "INTERIOR_STUDY"
+    assert response.json()["code"] == "INTERIOR_DESK_3D"
+    assert response.json()["name"] == "Escritorio de estudio con silla"
     assert "inventor_template_id" not in response.json()  # internal data stays internal
 
 
-@pytest.mark.parametrize("code", ["TABLE", "CHAIR"])
-def test_component_products_are_not_visible(
-    client: TestClient, auth: dict[str, str], db: Session, code: str
-) -> None:
-    pid = product_id(db, code)
-    for path in ("", "/parameters"):
-        response = client.get(f"{PRODUCTS}/{pid}{path}", headers=auth)
-        assert response.status_code == 404
-        assert error_code(response) == "NOT_FOUND"
-    posted = client.post(f"{PRODUCTS}/{pid}/validate-configuration", json={"configuration": {}}, headers=auth)
-    assert posted.status_code == 404
+def test_component_products_are_not_visible(client: TestClient, auth: dict[str, str], db: Session) -> None:
+    """The seed has no component products any more: one is created here, active, and still hidden."""
+    component = Product(
+        code="PART_X", name="Part", category="PLACEHOLDER", product_type="COMPONENT", is_active=True
+    )
+    db.add(component)
+    db.commit()
+    try:
+        pid = str(component.id)
+        for path in ("", "/parameters"):
+            response = client.get(f"{PRODUCTS}/{pid}{path}", headers=auth)
+            assert response.status_code == 404
+            assert error_code(response) == "NOT_FOUND"
+        posted = client.post(
+            f"{PRODUCTS}/{pid}/validate-configuration", json={"configuration": {}}, headers=auth
+        )
+        assert posted.status_code == 404
+    finally:
+        db.delete(component)
+        db.commit()
 
 
 def test_unknown_product_and_malformed_id(client: TestClient, auth: dict[str, str]) -> None:
@@ -178,7 +186,7 @@ def test_unknown_product_and_malformed_id(client: TestClient, auth: dict[str, st
 
 
 def test_all_endpoints_require_authentication(client: TestClient, db: Session) -> None:
-    pid = product_id(db, "INTERIOR_STUDY")
+    pid = product_id(db, "INTERIOR_DESK_3D")
     calls = [
         client.get(PRODUCTS),
         client.get(f"{PRODUCTS}/{pid}"),
@@ -194,33 +202,54 @@ def test_all_endpoints_require_authentication(client: TestClient, db: Session) -
 # ---------------------------------------------------------------- parameters
 
 
-def test_parameters_for_interior_study(client: TestClient, auth: dict[str, str], db: Session) -> None:
-    pid = product_id(db, "INTERIOR_STUDY")
+def test_parameters_for_the_interior_desk(client: TestClient, auth: dict[str, str], db: Session) -> None:
+    pid = product_id(db, "INTERIOR_DESK_3D")
     response = client.get(f"{PRODUCTS}/{pid}/parameters", headers=auth)
     assert response.status_code == 200
     params = response.json()
-    assert [p["name"] for p in params] == ["table_width", "wood_finish", "has_drawer"]
+    assert [p["name"] for p in params] == ["ancho", "cajon", "acabado"]
     assert [p["display_order"] for p in params] == sorted(p["display_order"] for p in params)
-    width = params[0]
-    assert width == {
-        "name": "table_width",
-        "display_name": "Ancho de la mesa",
+    assert params[0] == {
+        "name": "ancho",
+        "display_name": "Ancho del escritorio",
+        "data_type": "ENUM",
+        "default_value": "140",
+        "min_value": None,
+        "max_value": None,
+        "step_value": None,
+        "unit": None,
+        "options": [
+            {"value": "120", "label": "120 cm"},
+            {"value": "140", "label": "140 cm"},
+            {"value": "160", "label": "160 cm"},
+        ],
+        "is_required": True,
+        "display_order": 10,
+    }
+    assert params[1]["options"] == [
+        {"value": "sin", "label": "Sin cajón"},
+        {"value": "con", "label": "Con cajón"},
+    ]
+    assert [o["label"] for o in params[2]["options"]] == ["Roble", "Nogal", "Blanco"]
+    assert "inventor_parameter_name" not in params[0]
+
+
+def test_parameters_of_a_numeric_product(client: TestClient, auth: dict[str, str], db: Session) -> None:
+    pid = product_id(db, "DRONE_CHASSIS")
+    params = client.get(f"{PRODUCTS}/{pid}/parameters", headers=auth).json()
+    assert params[0] == {
+        "name": "arm_length",
+        "display_name": "Largo del brazo",
         "data_type": "NUMBER",
-        "default_value": "1200",
-        "min_value": "800",
-        "max_value": "2000",
+        "default_value": "250",
+        "min_value": "100",
+        "max_value": "400",
         "step_value": "10",
         "unit": "mm",
         "options": None,
         "is_required": True,
         "display_order": 10,
     }
-    assert params[1]["options"] == [
-        {"value": "oak", "label": "Roble"},
-        {"value": "walnut", "label": "Nogal"},
-    ]
-    assert params[2]["default_value"] is False
-    assert "inventor_parameter_name" not in width
 
 
 # ---------------------------------------------------------------- validate-configuration
@@ -235,53 +264,51 @@ def validate(client: TestClient, auth: dict[str, str], pid: str, configuration: 
 def test_validate_valid_configuration_and_defaults(
     client: TestClient, auth: dict[str, str], db: Session
 ) -> None:
-    pid = product_id(db, "INTERIOR_STUDY")
-    response = validate(client, auth, pid, {"table_width": 1200, "wood_finish": "walnut"})
+    pid = product_id(db, "INTERIOR_DESK_3D")
+    response = validate(client, auth, pid, {"ancho": "160", "cajon": "con", "acabado": "nogal"})
     assert response.status_code == 200
     assert response.json() == {
         "valid": True,
-        "normalized_configuration": {
-            "has_drawer": False,
-            "table_width": "1200",
-            "wood_finish": "walnut",
-        },
+        "normalized_configuration": {"ancho": "160", "cajon": "con", "acabado": "nogal"},
         "errors": [],
     }
 
 
-@pytest.mark.parametrize("width", ["1200", 1200, 1200.0])
+@pytest.mark.parametrize("length", ["250", 250, 250.0])
 def test_validate_normalizes_equivalent_numbers_identically(
-    client: TestClient, auth: dict[str, str], db: Session, width: Any
+    client: TestClient, auth: dict[str, str], db: Session, length: Any
 ) -> None:
-    pid = product_id(db, "INTERIOR_STUDY")
-    response = validate(client, auth, pid, {"table_width": width, "wood_finish": "oak"})
-    assert response.json()["normalized_configuration"]["table_width"] == "1200"
+    pid = product_id(db, "DRONE_CHASSIS")
+    response = validate(client, auth, pid, {"arm_length": length, "frame_material": "aluminium"})
+    assert response.json()["normalized_configuration"]["arm_length"] == "250"
 
 
 def test_validate_reports_errors_per_parameter_with_http_200(
     client: TestClient, auth: dict[str, str], db: Session
 ) -> None:
-    pid = product_id(db, "INTERIOR_STUDY")
-    response = validate(client, auth, pid, {"table_width": 805, "wood_finish": "pine", "nope": 1})
+    pid = product_id(db, "INTERIOR_DESK_3D")
+    response = validate(client, auth, pid, {"ancho": "150", "cajon": "si", "acabado": "pino", "nope": 1})
     assert response.status_code == 200
     body = response.json()
     assert body["valid"] is False
     assert body["normalized_configuration"] is None
     assert {(e["parameter"], e["code"]) for e in body["errors"]} == {
-        ("table_width", "NOT_IN_STEP"),
-        ("wood_finish", "INVALID_OPTION"),
+        ("ancho", "INVALID_OPTION"),
+        ("cajon", "INVALID_OPTION"),
+        ("acabado", "INVALID_OPTION"),
         ("nope", "UNKNOWN_PARAMETER"),
     }
     assert all(e["message"] for e in body["errors"])
     missing = validate(client, auth, pid, {}).json()
     assert {(e["parameter"], e["code"]) for e in missing["errors"]} == {
-        ("table_width", "REQUIRED"),
-        ("wood_finish", "REQUIRED"),
+        ("ancho", "REQUIRED"),
+        ("cajon", "REQUIRED"),
+        ("acabado", "REQUIRED"),
     }
 
 
 def test_validate_request_body_shape(client: TestClient, auth: dict[str, str], db: Session) -> None:
-    pid = product_id(db, "INTERIOR_STUDY")
+    pid = product_id(db, "INTERIOR_DESK_3D")
     url = f"{PRODUCTS}/{pid}/validate-configuration"
     assert client.post(url, json={}, headers=auth).status_code == 422
     assert client.post(url, json={"configuration": [1]}, headers=auth).status_code == 422
@@ -292,8 +319,8 @@ def test_validate_request_body_shape(client: TestClient, auth: dict[str, str], d
 
 def test_validate_persists_nothing(client: TestClient, auth: dict[str, str], db: Session) -> None:
     before = db.scalars(select(ProductParameter.id)).all()
-    pid = product_id(db, "INTERIOR_STUDY")
-    validate(client, auth, pid, {"table_width": 1000, "wood_finish": "oak"})
+    pid = product_id(db, "INTERIOR_DESK_3D")
+    validate(client, auth, pid, {"ancho": "120", "cajon": "sin", "acabado": "roble"})
     assert db.scalars(select(ProductParameter.id)).all() == before
 
 
@@ -346,14 +373,16 @@ def test_seeded_products_map_to_a_valid_cad_job(db: Session, code: str) -> None:
     }
 
 
-def test_interior_study_cad_parameter_uses_the_platform_example(db: Session) -> None:
-    product = db.scalars(select(Product).where(Product.code == "INTERIOR_STUDY")).one()
+def test_numeric_cad_parameter_carries_its_unit_and_inventor_name(db: Session) -> None:
+    product = db.scalars(select(Product).where(Product.code == "DRONE_CHASSIS")).one()
     _, definitions = service.definitions_for(db, product.id)
-    result = domain.validate_configuration(definitions, {"table_width": "1400.0", "wood_finish": "oak"})
+    result = domain.validate_configuration(
+        definitions, {"arm_length": "250.0", "frame_material": "aluminium"}
+    )
     parts = domain.map_to_cad_parts(service.template_info(product), definitions, result.normalized)
     assert parts["parameters"][0] == {
-        "name": "table_width",
-        "inventor_parameter_name": "Table_Width",
-        "value": 1400,
+        "name": "arm_length",
+        "inventor_parameter_name": "Arm_Length",
+        "value": 250,
         "unit": "mm",
     }
