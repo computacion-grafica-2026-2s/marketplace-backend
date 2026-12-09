@@ -25,6 +25,7 @@ def build_catalog_service(settings: Settings, clock: Clock = utc_now) -> Catalog
         access_key_id=settings.S3_ACCESS_KEY_ID.get_secret_value(),
         secret_access_key=settings.S3_SECRET_ACCESS_KEY.get_secret_value(),
         region=settings.S3_REGION,
+        addressing_style=settings.S3_ADDRESSING_STYLE,
     )
     return CatalogService(
         store,

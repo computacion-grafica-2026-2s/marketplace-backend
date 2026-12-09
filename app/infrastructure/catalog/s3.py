@@ -76,6 +76,7 @@ class S3CatalogStore:
         access_key_id: str,
         secret_access_key: str,
         region: str,
+        addressing_style: str = "auto",
         client: Any | None = None,
     ) -> None:
         logging.getLogger("boto3").setLevel(logging.WARNING)
@@ -91,6 +92,7 @@ class S3CatalogStore:
             aws_secret_access_key=secret_access_key,
             config=Config(
                 signature_version="s3v4",
+                s3={"addressing_style": addressing_style},
                 connect_timeout=CONNECT_TIMEOUT_SECONDS,
                 read_timeout=READ_TIMEOUT_SECONDS,
                 retries={"max_attempts": MAX_ATTEMPTS, "mode": "standard"},
