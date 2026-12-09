@@ -180,6 +180,8 @@ active: no S3 client is created, quotations go to the CAD worker exactly as befo
 | `CATALOG_ENABLED` | `false` | `true` makes the five `S3_*` values required. The startup error names the missing variable, never a value |
 | `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION` | none | Bucket coordinates (S3-compatible, for example Railway Buckets) |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | none | Secrets (`SecretStr`, never logged). Use a key with read access only |
+| `S3_ADDRESSING_STYLE` | `auto` | `auto`, `virtual` (bucket in the hostname, as Railway documents) or `path` (bucket in the URL path, older buckets). Passed to botocore for reads and for presigned URLs. An unknown value stops startup |
+| `CATALOG_REQUIRED_TEMPLATES` | empty | Comma-separated template ids (for example `music-box,exterior-study,interior-study`; lowercase letters, digits, `-`, `_`). Needs `CATALOG_ENABLED=true`. For these templates a bucket without `catalog/current.json` fails the quotation with `CATALOG_NOT_PUBLISHED`, and a manifest without the template or the combination with `MODEL_NOT_FOUND`; they never reach the CAD worker (its PDF is a mock). Other templates and an empty list behave as before |
 | `CATALOG_MANIFEST_TTL_SECONDS` | `60` | Cache of the parsed manifest. After it, `catalog/current.json` is read again; `manifest.json` only when the version changed. During a bucket outage the cached manifest keeps being served |
 | `CATALOG_URL_TTL_SECONDS` | `900` | Lifetime of the presigned GLB and poster URLs |
 
@@ -220,6 +222,11 @@ and no new job type.
 - The manifest has models of the template but not this combination: the calculation fails with the new quotation
   `failure_reason` **`MODEL_NOT_FOUND`** (permanent, no job is queued, stock is not touched). The frontend maps the code to
   a Spanish message (`marketplace-frontend/src/lib/quotations/failure.ts`); the API never sends prose.
+- Templates in `CATALOG_REQUIRED_TEMPLATES` skip the two rules above: no published catalog fails with
+  **`CATALOG_NOT_PUBLISHED`**, and a manifest without the template or the combination with `MODEL_NOT_FOUND`.
+- A non-retryable catalog error while the manifest is read (`CATALOG_ACCESS_DENIED` for refused credentials,
+  `CATALOG_MISCONFIGURED` for a wrong bucket or endpoint, `CATALOG_MANIFEST_INVALID`) fails the quotation at once with
+  that code as `failure_reason` and ends the job. Only the retryable `CATALOG_UNAVAILABLE` keeps the backoff.
 - Found: `GENERATE_CAD_PDF` is queued with `worker_type = BACKEND` and `source = "catalog"` plus the PDF reference of the
   manifest (version, path, size, SHA-256; versions are immutable). The CAD worker never claims it. The quotation worker runs
   `modules/cad/catalog_flow.py`: it reads the PDF from the bucket (size and SHA-256 verified, `%PDF-` magic, `CAD_MAX_PDF_BYTES`),
@@ -392,7 +399,9 @@ write, so a flag can never silently take another value:
   `422 INVALID_PRODUCT_STRUCTURE` with detail field `ENUM_FLAG_COLLISION` (`structure_check`). It also runs in every
   production write, before the formulas are checked.
 - Calculation (`quotations/calculation.py`, `formula_parameters`): a collision that reached the database anyway fails the
-  quotation with `PLANNING_DATA_INVALID` instead of overwriting a value.
+  quotation with `PLANNING_DATA_INVALID` instead of overwriting a value, but only when a formula of the product reads the
+  colliding name. The check uses the names of every parameter definition (as the structural validation does), not only the
+  values received.
 
 **Where the booleans come from.** `calculation.formula_parameters(definitions, normalized)` builds the values for a
 quotation: numbers and booleans by name plus one boolean per option of every ENUM (all false when an optional ENUM was left
@@ -432,7 +441,7 @@ back as 422 `VALIDATION_FAILED` with one detail per parameter: `field` `body.con
 
 `failure_reason` carries a stable code, not prose: `MATERIAL_PRICE_MISSING`, `INVALID_FORMULA`,
 `INVALID_PRODUCT_STRUCTURE`, `PLANNING_DATA_INVALID`, `CURRENCY_MISMATCH`, `DURATION_UNKNOWN`,
-`CAD_MAPPING_INVALID`, `ESTIMATE_UNAVAILABLE` (status `REQUIRES_REVIEW`) and `CALCULATION_FAILED`
+`CAD_MAPPING_INVALID`, `ESTIMATE_UNAVAILABLE` (status `REQUIRES_REVIEW`), `CALCULATION_FAILED`, and the 3D catalog codes `MODEL_NOT_FOUND`, `CATALOG_NOT_PUBLISHED`, `CATALOG_ACCESS_DENIED`, `CATALOG_MISCONFIGURED` and `CATALOG_MANIFEST_INVALID`
 (transient errors that used up their retries). The frontend maps the codes to text.
 `progress_step`: `PENDING` 1, `CALCULATING` and `REQUIRES_REVIEW` 2, `GENERATING_CAD` 3, `GENERATING_PDF` 4,
 `SENDING_EMAIL` 5, `SENT`, `ACCEPTED` and `EXPIRED` 6, `FAILED` null.
@@ -900,7 +909,8 @@ sellable product can be quoted end to end:
   12 without). Labor is paid per day of every active operation, so a longer variant also costs more. A run also deletes the
   generic `Assembly/Packaging/Transportation (PLACEHOLDER)` chain that earlier seed versions created, and the steps and
   link of the first 3D seed that the new procedures replace (`STALE_OPERATIONS`, `STALE_DEPENDENCIES`); steps added by
-  hand are not touched. The data passes the same validator (V1 to V8) as admin edits, and every combination (15, 36 and
+  hand are not touched. Material links of a seeded step that the current specification no longer lists (for example
+  `ROOF_PANEL` on the umbrella step) are deleted on re-seeding. The data passes the same validator (V1 to V8) as admin edits, and every combination (15, 36 and
   18) is quoted without error in `tests/quotations/test_enum_options.py`.
 - Quotation totals by option (USD, PLACEHOLDER data, defaults `rectangular`/6/`abierta`/`madera`, `abanico`/`mediano`,
   140/`sin`/`roble`; each row changes one option; the total includes the 15 USD transport and the working days are shown after the price):

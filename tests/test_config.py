@@ -286,3 +286,60 @@ def test_the_catalog_ttl_values_must_be_positive(
     monkeypatch.setenv("CATALOG_URL_TTL_SECONDS", "0")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+def test_required_templates_and_addressing_style_defaults(settings: Settings) -> None:
+    assert settings.CATALOG_REQUIRED_TEMPLATES == []
+    assert settings.S3_ADDRESSING_STYLE == "auto"
+
+
+def test_required_templates_are_a_comma_separated_list(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]
+) -> None:
+    monkeypatch.setenv("CATALOG_ENABLED", "true")
+    for name, value in S3_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("CATALOG_REQUIRED_TEMPLATES", " music-box, exterior-study ,interior-study,music-box,")
+    loaded = Settings(_env_file=None)
+    assert loaded.CATALOG_REQUIRED_TEMPLATES == ["music-box", "exterior-study", "interior-study"]
+    monkeypatch.setenv("CATALOG_REQUIRED_TEMPLATES", "")
+    assert Settings(_env_file=None).CATALOG_REQUIRED_TEMPLATES == []
+
+
+@pytest.mark.parametrize("bad", ["Music Box", "music/box", "music-box;x", "-box", "MUSIC"])
+def test_a_required_template_with_an_invalid_name_stops_startup(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str], bad: str
+) -> None:
+    monkeypatch.setenv("CATALOG_ENABLED", "true")
+    for name, value in S3_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("CATALOG_REQUIRED_TEMPLATES", f"music-box,{bad}")
+    with pytest.raises(ValidationError) as raised:
+        Settings(_env_file=None)
+    assert "CATALOG_REQUIRED_TEMPLATES" in format_validation_error(raised.value)
+
+
+def test_required_templates_need_the_catalog_enabled(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]
+) -> None:
+    monkeypatch.setenv("CATALOG_REQUIRED_TEMPLATES", "music-box")
+    with pytest.raises(ValidationError) as raised:
+        Settings(_env_file=None)
+    assert "CATALOG_ENABLED" in format_validation_error(raised.value)
+
+
+@pytest.mark.parametrize("style", ["auto", "virtual", "path"])
+def test_the_addressing_style_accepts_its_three_values(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str], style: str
+) -> None:
+    monkeypatch.setenv("S3_ADDRESSING_STYLE", style)
+    assert style == Settings(_env_file=None).S3_ADDRESSING_STYLE
+
+
+def test_an_unknown_addressing_style_stops_startup(
+    monkeypatch: pytest.MonkeyPatch, test_env: dict[str, str]
+) -> None:
+    monkeypatch.setenv("S3_ADDRESSING_STYLE", "dns")
+    with pytest.raises(ValidationError) as raised:
+        Settings(_env_file=None)
+    assert "S3_ADDRESSING_STYLE" in format_validation_error(raised.value)

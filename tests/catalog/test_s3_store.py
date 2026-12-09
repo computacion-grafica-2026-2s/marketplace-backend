@@ -10,8 +10,10 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from botocore.awsrequest import AWSResponse
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
+from urllib3.response import HTTPResponse
 
 from app.infrastructure.catalog.errors import (
     CatalogAccessError,
@@ -186,3 +188,51 @@ def test_only_no_such_key_on_current_json_is_an_unpublished_catalog(
 
     stub.add_client_error("get_object", service_error_code="NoSuchKey", http_status_code=404)
     assert CatalogService(store).manifest().models == []
+
+
+@pytest.mark.parametrize(
+    ("style", "prefix"),
+    [
+        ("virtual", f"https://{BUCKET}.storage.example.invalid/catalog/v/a.glb?"),
+        ("path", f"https://storage.example.invalid/{BUCKET}/catalog/v/a.glb?"),
+        ("auto", f"https://storage.example.invalid/{BUCKET}/catalog/v/a.glb?"),
+    ],
+)
+def test_presigned_urls_use_the_requested_addressing_style(style: str, prefix: str) -> None:
+    styled = S3CatalogStore(
+        endpoint="https://storage.example.invalid",
+        bucket=BUCKET,
+        access_key_id=ACCESS_KEY,
+        secret_access_key=SECRET_KEY,
+        region="us-east-1",
+        addressing_style=style,
+    )
+    assert styled.presign_get("catalog/v/a.glb", 900).startswith(prefix)
+
+
+@pytest.mark.parametrize(
+    ("style", "expected"),
+    [
+        ("virtual", f"https://{BUCKET}.storage.example.invalid/catalog/current.json"),
+        ("path", f"https://storage.example.invalid/{BUCKET}/catalog/current.json"),
+    ],
+)
+def test_reads_use_the_requested_addressing_style(style: str, expected: str) -> None:
+    styled = S3CatalogStore(
+        endpoint="https://storage.example.invalid",
+        bucket=BUCKET,
+        access_key_id=ACCESS_KEY,
+        secret_access_key=SECRET_KEY,
+        region="us-east-1",
+        addressing_style=style,
+    )
+    sent: list[str] = []
+
+    def answer(request: Any, **_kwargs: Any) -> AWSResponse:
+        sent.append(request.url)  # the request is built and signed; no connection is opened
+        raw = HTTPResponse(body=io.BytesIO(b"{}"), status=200, preload_content=False)
+        return AWSResponse(request.url, 200, {}, raw)
+
+    styled._client.meta.events.register("before-send.s3.GetObject", answer)
+    assert styled.get_document("catalog/current.json") == b"{}"
+    assert sent == [expected]

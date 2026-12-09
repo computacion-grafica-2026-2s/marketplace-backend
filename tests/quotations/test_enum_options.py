@@ -12,7 +12,16 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings
 from app.modules.configuration.domain import DATA_ENUM, ParameterDefinition
 from app.modules.production import structure_check
-from app.modules.production.domain.model import EstimateStatus
+from app.modules.production.domain.model import (
+    Catalog,
+    Component,
+    EstimateStatus,
+    Operation,
+    OperationType,
+    Product,
+    ProductType,
+)
+from app.modules.production.domain.model import OperationMaterial as OperationMaterial_
 from app.modules.production.models import OperationMaterial, ProductionOperation
 from app.modules.quotations import calculation
 from app.modules.quotations import state_machine as sm
@@ -270,3 +279,62 @@ def test_colliding_names_are_a_data_error_not_a_silent_overwrite() -> None:
         calculation.formula_parameters(definitions, {"x": "y_z", "x_y": "z"})
     assert error.value.reason == calculation.REASON_PLANNING_DATA
     assert "ENUM_FLAG_COLLISION" in error.value.detail and "p.x_y_z" in error.value.detail
+
+
+# ----------------------------------------------------------------------------- collisions, B1 fixes
+def test_a_collision_nobody_reads_is_not_an_error() -> None:
+    definitions = [enum("x", "y_z"), enum("x_y", "z")]  # both define p.x_y_z
+    flags = calculation.formula_parameters(definitions, {"x": "y_z"}, used_names={"width"})
+    assert "x_y_z" in flags
+
+
+def test_a_collision_that_a_formula_reads_is_an_error() -> None:
+    definitions = [enum("x", "y_z"), enum("x_y", "z")]
+    with pytest.raises(calculation.CalculationDataError) as error:
+        calculation.formula_parameters(definitions, {}, used_names={"x_y_z"})
+    assert "ENUM_FLAG_COLLISION" in error.value.detail
+
+
+def test_the_collision_check_sees_parameters_that_were_not_received() -> None:
+    # "capacidad_4" is an optional parameter the client left out: it still collides with the option flag.
+    definitions = [
+        enum("capacidad", "4", "6"),
+        ParameterDefinition(name="capacidad_4", data_type="NUMBER"),
+    ]
+    with pytest.raises(calculation.CalculationDataError) as error:
+        calculation.formula_parameters(definitions, {"capacidad": "6"})
+    assert "p.capacidad_4" in error.value.detail
+    with pytest.raises(calculation.CalculationDataError):
+        calculation.formula_parameters(definitions, {"capacidad": "6"}, used_names={"capacidad_4"})
+
+
+def test_referenced_names_collects_conditions_components_and_materials() -> None:
+    operation = Operation(
+        id="op",
+        name="op",
+        operation_type=OperationType.FABRICATION,
+        duration_days=D(1),
+        condition_expr="p.sombrilla_abierta",
+        materials=(OperationMaterial_(material_id="m", quantity_formula="2 * p.ancho"),),
+    )
+    component = Component(id="c", name="c", component_product_id=None, quantity_formula="p.capacidad_4 + 1")
+    inactive = Operation(
+        id="off",
+        name="off",
+        operation_type=OperationType.FABRICATION,
+        duration_days=D(1),
+        is_active=False,
+        condition_expr="p.ignorada",
+    )
+    catalog = Catalog(
+        products=(
+            Product(
+                id="p",
+                code="P",
+                product_type=ProductType.SELLABLE,
+                components=(component,),
+                operations=(operation, inactive),
+            ),
+        )
+    )
+    assert calculation.referenced_names(catalog) == {"sombrilla_abierta", "ancho", "capacidad_4"}

@@ -5,6 +5,7 @@ declared here. Variables without a default are required: a missing one stops sta
 message that names the variable (never its value).
 """
 
+import re
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -21,6 +22,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+TEMPLATE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 PLACEHOLDER_SECRET = "replace_me"
 MIN_PRODUCTION_SECRET_LENGTH = 32
 WEEKDAY_CODES = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
@@ -95,6 +97,14 @@ class Settings(BaseSettings):
     S3_ACCESS_KEY_ID: SecretStr | None = None
     S3_SECRET_ACCESS_KEY: SecretStr | None = None
     S3_REGION: str | None = None
+    # auto: botocore decides (virtual-hosted for AWS hostnames, path for other endpoints).
+    # virtual: bucket in the hostname (Railway documents this style).
+    # path: bucket in the URL path (older buckets may need it).
+    S3_ADDRESSING_STYLE: Literal["auto", "virtual", "path"] = "auto"
+    # Comma-separated template ids (for example music-box,exterior-study,interior-study) whose quotations must
+    # use a model of the catalog: without a published catalog they fail with CATALOG_NOT_PUBLISHED and without
+    # the combination with MODEL_NOT_FOUND, never with the CAD worker. Empty (default): nothing is required.
+    CATALOG_REQUIRED_TEMPLATES: Annotated[list[str], NoDecode] = []
     # How long a parsed manifest is reused before catalog/current.json is read again.
     CATALOG_MANIFEST_TTL_SECONDS: int = Field(default=60, gt=0)
     # Lifetime of the presigned GLB and poster URLs.
@@ -118,7 +128,7 @@ class Settings(BaseSettings):
     SEED_ADMIN_EMAIL: str | None = None
     SEED_ADMIN_PASSWORD: SecretStr | None = None
 
-    @field_validator("CORS_ALLOWED_ORIGINS", "WORKING_DAYS", mode="before")
+    @field_validator("CORS_ALLOWED_ORIGINS", "WORKING_DAYS", "CATALOG_REQUIRED_TEMPLATES", mode="before")
     @classmethod
     def _csv(cls, value: object) -> object:
         return _split_csv(value)
@@ -168,6 +178,16 @@ class Settings(BaseSettings):
             raise ValueError("must start with 'postgresql+psycopg://' (PostgreSQL via psycopg 3)")
         return value
 
+    @field_validator("CATALOG_REQUIRED_TEMPLATES")
+    @classmethod
+    def _required_templates_valid(cls, value: list[str]) -> list[str]:
+        invalid = [name for name in value if not TEMPLATE_NAME.fullmatch(name)]
+        if invalid:
+            raise ValueError(
+                f"invalid template name(s) {invalid}; expected lowercase letters, digits, '-' or '_'"
+            )
+        return list(dict.fromkeys(value))
+
     @field_validator("WORKING_DAYS")
     @classmethod
     def _working_days_valid(cls, value: list[str]) -> list[str]:
@@ -197,6 +217,8 @@ class Settings(BaseSettings):
     def _catalog_settings(self) -> "Settings":
         """With the catalog on every S3 value is needed. The message names the variables, never values."""
         if not self.CATALOG_ENABLED:
+            if self.CATALOG_REQUIRED_TEMPLATES:
+                raise ValueError("CATALOG_REQUIRED_TEMPLATES needs CATALOG_ENABLED to be true")
             return self
         values: tuple[tuple[str, object], ...] = (
             ("S3_ENDPOINT", self.S3_ENDPOINT),

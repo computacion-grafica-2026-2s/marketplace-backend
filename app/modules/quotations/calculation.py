@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -39,6 +39,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.config import WEEKDAY_CODES
+from app.infrastructure.catalog.errors import CatalogError
 from app.infrastructure.catalog.manifest import Manifest, ModelEntry
 from app.infrastructure.job_queue import queue as job_queue
 from app.infrastructure.job_queue.policy import GENERATE_CAD_PDF, WORKER_BACKEND, WORKER_CAD
@@ -48,8 +49,13 @@ from app.modules.configuration import service as configuration_service
 from app.modules.configuration.domain import CadMappingError
 from app.modules.materials import service as materials_service
 from app.modules.production.domain.errors import DagValidationError, FormulaError, PlanningDataError
-from app.modules.production.domain.formula import enum_flags, find_flag_collisions
-from app.modules.production.domain.model import EstimateStatus, OperationType
+from app.modules.production.domain.formula import (
+    enum_flags,
+    find_flag_collisions,
+    parse_condition,
+    parse_quantity,
+)
+from app.modules.production.domain.model import Catalog, EstimateStatus, OperationType
 from app.modules.production.domain.planning import PlanningResult, plan_quotation
 from app.modules.production.domain.working_calendar import WorkingCalendar
 from app.modules.production.repository import ProductionRepository
@@ -85,6 +91,8 @@ REASON_PLANNING_DATA = "PLANNING_DATA_INVALID"
 REASON_CAD_MAPPING = "CAD_MAPPING_INVALID"
 REASON_ESTIMATE_UNAVAILABLE = "ESTIMATE_UNAVAILABLE"
 REASON_MODEL_NOT_FOUND = "MODEL_NOT_FOUND"  # the catalog has the template but not this combination
+# A template of CATALOG_REQUIRED_TEMPLATES while the bucket has no catalog/current.json.
+REASON_CATALOG_NOT_PUBLISHED = "CATALOG_NOT_PUBLISHED"
 REASON_CALCULATION_FAILED = "CALCULATION_FAILED"  # transient errors that exhausted their retries
 
 OUTCOME_CALCULATED = "CALCULATED"
@@ -134,20 +142,32 @@ def calculate_quotation(ctx: WorkflowContext, job: ClaimedJob) -> dict[str, Any]
         return {"outcome": OUTCOME_SKIPPED}
     # Read and validated once, before the transaction: the same instance is used inside it, so the bucket is
     # never read while the quotation row is locked (even if the cache TTL expires meanwhile).
-    manifest = ctx.catalog.manifest() if ctx.catalog is not None else None
+    try:
+        manifest = ctx.catalog.manifest() if ctx.catalog is not None else None
+    except CatalogError as exc:
+        if exc.retryable:
+            raise  # the bucket is unreachable for now: the job is retried with its backoff
+        # Credentials refused, wrong bucket or endpoint, malformed manifest: a retry cannot fix it.
+        _fail_quotation(ctx, job, quotation_id, exc.code)
+        raise NonRetryableJobError(exc.code) from exc
     try:
         with ctx.factory() as session, session.begin():
             session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             return _calculate_and_write(ctx, session, quotation_id, run, manifest)
     except _DATA_ERRORS + (CalculationDataError,) as exc:
         reason, detail = _reason_for(exc)
-        with ctx.factory() as session, session.begin():
-            _apply_failure(session, quotation_id, reason, ctx.clock())
-        logger.warning(
-            "quotation calculation failed (data error)",
-            extra={"job_id": str(job.id), "quotation_id": str(quotation_id)},
-        )
+        _fail_quotation(ctx, job, quotation_id, reason)
         raise NonRetryableJobError(f"{reason}: {detail}") from exc
+
+
+def _fail_quotation(ctx: WorkflowContext, job: ClaimedJob, quotation_id: uuid.UUID, reason: str) -> None:
+    """``FAILED`` with a safe reason, in its own transaction (the caller then ends the job for good)."""
+    with ctx.factory() as session, session.begin():
+        _apply_failure(session, quotation_id, reason, ctx.clock())
+    logger.warning(
+        "quotation calculation failed (data error)",
+        extra={"job_id": str(job.id), "quotation_id": str(quotation_id), "failure_reason": reason},
+    )
 
 
 def _start(ctx: WorkflowContext, quotation_id: uuid.UUID) -> bool:
@@ -202,14 +222,47 @@ def _calendar(ctx: WorkflowContext) -> WorkingCalendar:
     return WorkingCalendar(frozenset(WEEKDAY_CODES.index(code) for code in ctx.settings.WORKING_DAYS))
 
 
+def referenced_names(catalog: Catalog) -> frozenset[str]:
+    """Every ``p.<name>`` that an active formula or condition of the loaded products reads.
+
+    A formula that does not parse is skipped here: planning reports it as its own data error.
+    """
+    names: set[str] = set()
+
+    def add(source: str, *, is_condition: bool) -> None:
+        try:
+            parsed = parse_condition(source) if is_condition else parse_quantity(source)
+        except FormulaError:
+            return
+        names.update(parsed.parameters)
+
+    for product in catalog.products:
+        for component in product.components:
+            if component.is_active:
+                add(component.quantity_formula, is_condition=False)
+        for operation in product.operations:
+            if not operation.is_active:
+                continue
+            if operation.condition_expr:
+                add(operation.condition_expr, is_condition=True)
+            for material in operation.materials:
+                add(material.quantity_formula, is_condition=False)
+    return frozenset(names)
+
+
 def formula_parameters(
     definitions: Sequence[configuration_domain.ParameterDefinition],
     normalized: Mapping[str, configuration_domain.NormalizedValue],
+    used_names: Collection[str] | None = None,
 ) -> dict[str, Decimal | bool]:
     """The values a formula can read: numbers and booleans by name, and one boolean per ENUM option.
 
     ``p.<parameter>_<option>`` is true for the chosen option and false for the others (an ENUM that was left
-    out gives all false). The ENUM parameter itself is not a value. A name defined twice is a data error.
+    out gives all false). The ENUM parameter itself is not a value.
+
+    Name collisions are looked for among every parameter definition (as the structural validation does), not
+    only the values received. A collision is a data error only when a formula reads the name: ``used_names``
+    holds the names the formulas read, and ``None`` (unknown) makes every collision an error.
     """
     params: dict[str, Decimal | bool] = {
         name: value for name, value in normalized.items() if isinstance(value, Decimal | bool)
@@ -217,7 +270,10 @@ def formula_parameters(
     enum_options = {
         d.name: d.options or () for d in definitions if d.data_type == configuration_domain.DATA_ENUM
     }
-    collisions = find_flag_collisions(enum_options, params)
+    plain_names = [d.name for d in definitions if d.data_type != configuration_domain.DATA_ENUM]
+    collisions = find_flag_collisions(enum_options, plain_names)
+    if used_names is not None:
+        collisions = {name: sources for name, sources in collisions.items() if name in used_names}
     if collisions:
         name, sources = next(iter(sorted(collisions.items())))
         raise CalculationDataError(
@@ -244,10 +300,9 @@ def _calculate_and_write(
         raise CalculationDataError(REASON_PLANNING_DATA, "PRODUCT_NOT_FOUND: the product no longer exists")
     product, definitions = loaded
     normalized = configuration_domain.configuration_from_json(quotation.configuration, definitions)
-    params = formula_parameters(definitions, normalized)
-
     repository = ProductionRepository(session)
     catalog = repository.load_catalog(quotation.product_id)
+    params = formula_parameters(definitions, normalized, referenced_names(catalog))
     stock = repository.load_materials_for(catalog)
     transport = materials_service.find_transport(
         session, quotation.destination_country_code, quotation.destination_region_code
@@ -295,7 +350,12 @@ def _calculate_and_write(
     cad_parts = configuration_domain.map_to_cad_parts(
         configuration_service.template_info(product), definitions, normalized
     )
-    catalog_entry = _catalog_model(manifest, template_id=product.inventor_template_id, normalized=normalized)
+    catalog_entry = _catalog_model(
+        manifest,
+        template_id=product.inventor_template_id,
+        normalized=normalized,
+        required_templates=ctx.settings.CATALOG_REQUIRED_TEMPLATES,
+    )
     material_rows, price = _price(session, quotation, plan, transport, now)
 
     assert plan.schedule.total_days is not None and plan.delivery_date is not None
@@ -389,17 +449,25 @@ def _catalog_model(
     *,
     template_id: str | None,
     normalized: configuration_domain.NormalizedConfiguration,
+    required_templates: Collection[str] = (),
 ) -> tuple[str, ModelEntry] | None:
     """Catalog model (manifest version, entry) for the configuration, or ``None`` for the CAD worker flow.
 
-    ``None`` when the catalog is off or its manifest holds no model of this template (products without
-    models, such as interior and drones, keep the CAD worker). Raises ``CalculationDataError`` with
-    ``MODEL_NOT_FOUND`` when the template has models but not this combination. The manifest was read before
-    transaction and is passed in, so this does no I/O.
+    A template in ``required_templates`` never reaches the CAD worker: without a published catalog the
+    quotation fails with ``CATALOG_NOT_PUBLISHED``, and when the manifest lacks the template or the
+    combination it fails with ``MODEL_NOT_FOUND``. Any other template gets ``None`` when the catalog is off or
+    its manifest holds no model of it (products without models keep the CAD worker), and ``MODEL_NOT_FOUND``
+    when it has models but not this combination. The manifest was read before the transaction and is passed
+    in, so this does no I/O.
     """
-    if manifest is None or not template_id:
+    if not template_id:
         return None
-    if not manifest.has_template(template_id):
+    required = template_id in required_templates
+    if required and (manifest is None or not manifest.published):
+        raise CalculationDataError(REASON_CATALOG_NOT_PUBLISHED, "the 3D catalog has not been published")
+    if manifest is None:
+        return None
+    if not required and not manifest.has_template(template_id):
         return None
     entry = manifest.find(template_id, configuration_domain.catalog_parameters(normalized))
     if entry is None:
