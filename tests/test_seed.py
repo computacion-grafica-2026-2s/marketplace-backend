@@ -197,20 +197,144 @@ def test_3d_catalog_products_have_the_contract_parameters(empty_db: URL) -> None
     engine.dispose()
 
 
-def test_seed_updates_changed_rows_instead_of_duplicating(empty_db: URL) -> None:
+def _product(session: Session, code: str) -> Product:
+    product = session.scalar(select(Product).where(Product.code == code))
+    assert product is not None
+    return product
+
+
+def _param(session: Session, code: str, name: str) -> ProductParameter:
+    row = session.scalar(
+        select(ProductParameter).where(
+            ProductParameter.product_id == _product(session, code).id, ProductParameter.name == name
+        )
+    )
+    assert row is not None
+    return row
+
+
+def test_a_new_product_is_created_complete(empty_db: URL) -> None:
     engine = create_engine(empty_db)
     with Session(engine) as session:
         seed.seed_reference_data(session)
         session.commit()
-        desk = session.scalar(select(Product).where(Product.code == "INTERIOR_DESK_3D"))
-        assert desk is not None
-        desk.name = "Edited by hand"
+        box = _product(session, "MUSIC_BOX_3D")
+        assert (box.name, box.is_active, box.category) == ("Caja musical", True, "CAJA_MUSICAL")
+        assert box.description
+        assert box.inventor_template_id == "music-box"
+        assert box.inventor_template_version == seed.TEMPLATE_VERSION
+    engine.dispose()
+
+
+def test_reseeding_keeps_what_people_edited_in_a_product(empty_db: URL) -> None:
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        seed.seed_reference_data(session)
+        session.commit()
+        box = _product(session, "MUSIC_BOX_3D")
+        box.is_active = False
+        box.name = "Edited by hand"
+        box.description = "Edited description"
+        box.category = "OTRA"
+        box.inventor_template_version = "OLD"
         session.commit()
         seed.seed_reference_data(session)
         session.commit()
-        session.refresh(desk)
-        assert desk.name == "Escritorio de estudio con silla"
+        session.refresh(box)
+        assert (box.is_active, box.name, box.description, box.category) == (
+            False,
+            "Edited by hand",
+            "Edited description",
+            "OTRA",
+        )
+        assert box.inventor_template_version == seed.TEMPLATE_VERSION  # technical field: refreshed
         assert counts(session)["products"] == TOTAL_PRODUCTS
+    engine.dispose()
+
+
+def test_retired_products_are_forced_inactive_even_if_reactivated(empty_db: URL) -> None:
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        session.add(
+            Product(
+                code="MUSIC_BOX",
+                name="Old",
+                description="d",
+                category="C",
+                product_type="SELLABLE",
+                inventor_template_id="music-box",
+                inventor_template_version="v1",
+                is_active=True,
+            )
+        )
+        session.commit()
+        seed.seed_reference_data(session)
+        session.commit()
+        assert _product(session, "MUSIC_BOX").is_active is False
+    engine.dispose()
+
+
+def test_reseeding_keeps_edited_parameters_and_appends_missing_options(empty_db: URL) -> None:
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        seed.seed_reference_data(session)
+        session.commit()
+        param = _param(session, "MUSIC_BOX_3D", "diseno")
+        original = list(param.options or [])
+        param.display_name = "Edited name"
+        param.options = [{**original[0], "label": "Edited label"}, *original[1:-1]]  # last option missing
+        param.default_value = original[1]["value"]
+        param.inventor_parameter_name = "OLD_NAME"
+        session.commit()
+        seed.seed_reference_data(session)
+        session.commit()
+        session.refresh(param)
+        assert param.display_name == "Edited name"
+        assert param.default_value == original[1]["value"]
+        assert param.options[0]["label"] == "Edited label"
+        assert param.options[-1] == original[-1]  # the new 3D value was appended
+        assert len(param.options) == len(original)
+        assert param.inventor_parameter_name != "OLD_NAME"  # technical field: refreshed
+    engine.dispose()
+
+
+def test_refresh_parameters_resets_them_to_the_seed_explicitly(empty_db: URL) -> None:
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        seed.seed_reference_data(session)
+        session.commit()
+        param = _param(session, "MUSIC_BOX_3D", "diseno")
+        expected = list(param.options or [])
+        param.display_name = "Edited name"
+        param.options = [{**expected[0], "label": "Edited label"}, *expected[1:]]
+        box = _product(session, "MUSIC_BOX_3D")
+        box.name = "Edited by hand"
+        session.commit()
+        seed.seed_reference_data(session, refresh_parameters=True)
+        session.commit()
+        session.refresh(param)
+        assert param.options == expected
+        assert param.display_name != "Edited name"
+        assert _product(session, "MUSIC_BOX_3D").name == "Edited by hand"  # products are never reset
+    engine.dispose()
+
+
+def test_reseeding_seeded_rows_changes_nothing_and_defaults_stay_valid(empty_db: URL) -> None:
+    """Re-seeding rows that already hold the seed values changes nothing and keeps defaults valid."""
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        seed.seed_reference_data(session)
+        session.commit()
+        before = table_rows(session)
+        seed.seed_reference_data(session)
+        session.commit()
+        assert table_rows(session) == before
+        for product in session.scalars(select(Product).where(Product.is_active.is_(True))):
+            for row in session.scalars(
+                select(ProductParameter).where(ProductParameter.product_id == product.id)
+            ):
+                if row.data_type == "ENUM":
+                    assert row.default_value in [o["value"] for o in row.options or []]
     engine.dispose()
 
 

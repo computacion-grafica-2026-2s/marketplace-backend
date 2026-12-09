@@ -55,7 +55,8 @@ class Settings(BaseSettings):
     APP_ENV: Literal["development", "test", "staging", "production"]
     APP_SECRET_KEY: SecretStr = Field(min_length=1)
     APP_BASE_URL: AnyHttpUrl
-    CORS_ALLOWED_ORIGINS: Annotated[list[str], NoDecode]
+    # Empty (the default): no cross-origin access. Not needed when the frontend proxies the API (same origin).
+    CORS_ALLOWED_ORIGINS: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
     # Database
     DATABASE_URL: SecretStr = Field(min_length=1)

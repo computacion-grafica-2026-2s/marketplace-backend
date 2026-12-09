@@ -28,8 +28,8 @@ cp .env.example .env         # then replace every replace_me
 Settings are read from environment variables and from `.env` (never committed). The application
 refuses to start when a required variable is missing or invalid, and prints the names of the
 offending variables (never their values). Required: `APP_ENV`, `APP_SECRET_KEY`, `APP_BASE_URL`,
-`CORS_ALLOWED_ORIGINS`, `DATABASE_URL`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_FROM`,
-`CAD_WORKER_API_KEY`. The other variables have the defaults listed in `.env.example`.
+`DATABASE_URL`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_FROM`,
+`CAD_WORKER_API_KEY`. The other variables have the defaults listed in `.env.example`. `CORS_ALLOWED_ORIGINS` is optional and empty by default (no CORS: no origin is allowed, which is right when the frontend serves the API through its same-origin proxy); set it to a comma-separated list of origins only when a browser calls the API directly. The API and both workers load the same settings.
 Extra rules: when `APP_ENV=production`, startup fails if `APP_SECRET_KEY` or `CAD_WORKER_API_KEY` is
 `replace_me` (any letter case) or shorter than 32 characters (other environments accept the
 placeholder). `CONFIRMATION_SHORTFALL_POLICY` accepts only `REJECT`.
@@ -299,14 +299,31 @@ uv run python -m scripts.seed
 ```
 Needs the normal settings (at least `DATABASE_URL`) and an up-to-date schema. Idempotent: rows are upserted
 by `code` (products), `(product, name)` (parameters, components) or email (admin), and a second run creates
-nothing. A product row that exists is reset to the seed values; rows not listed in the seed are left alone.
+nothing. Rows not listed in the seed are left alone. The seed runs on every deploy, so it must not undo what the team
+decided through the admin API. Field policy:
+
+| Row | Created (row missing) | Refreshed on every run (row exists) | Never touched on an existing row |
+|---|---|---|---|
+| Product | every field | `product_type`, `inventor_template_id`, `inventor_template_version` (link to the 3D model) | `name`, `description`, `category`, `is_active` |
+| Product parameter | every field | `inventor_parameter_name`; option values the seed lists and the row lacks are **appended** to `options` (ENUM) | `display_name`, option labels and order, `default_value`, `min_value`, `max_value`, `step_value`, `unit`, `is_required`, `display_order` |
+| Component | every field | `component_product_id`, `quantity_formula` | `is_active` |
+| Material, material price, transport rate, pricing parameter (sample data) | every field | nothing (prices and parameters use `ON CONFLICT DO NOTHING`) | everything, stock included |
+| Operations and their links (sample data) | every field | follow the seed (see "Seed data: master data") | steps not in the seed |
+
+Retired products are the one exception: `RETIRED_PRODUCT_CODES` always forces `is_active = false`.
+
+To change an **existing** parameter definition (a label, a default, a limit, an option that already exists) either edit
+it through the admin API or run `uv run python -m scripts.seed --refresh-parameters`, which resets every field of the
+parameters the seed defines to the seed values (it never touches products, and it overwrites hand edits to those
+parameters). A new option value in the 3D model needs no flag: it is appended on the next deploy, and the existing
+options, labels and the default stay as they are.
 - Reference data (every environment): 6 SELLABLE products (template ids `interior-study`, `exterior-study`, `music-box`, `drone-chassis`, version `PLACEHOLDER-1`):
   - `MUEBLE_INTERIOR`: `INTERIOR_DESK_3D` "Escritorio de estudio con silla" (template `interior-study`), ENUM parameters `ancho` ("120", "140", "160" cm), `cajon` (sin, con), `acabado` (roble, nogal, blanco): 18 combinations. Values and Spanish labels come from the generator of the cad-worker repo (`tools/model-generators/interior`).
   - `MUEBLE_EXTERIOR`: `EXTERIOR_TABLE_3D` "Mesa con bancas y sombrilla" (template `exterior-study`), ENUM parameters `forma` (rectangular, hexagonal), `capacidad` ("4", "6", "8"), `sombrilla` (ninguna, abierta, cerrada), `acabado` (madera, acero): 36 combinations
   - `CAJA_MUSICAL`: `MUSIC_BOX_3D` "Caja musical" (template `music-box`), ENUM parameters `diseno` (abanico, floral, llamas, mandala, rombos) and `tamano` (pequeno 110 x 80 x 65 mm, mediano 150 x 110 x 85, grande 200 x 140 x 105): 15 combinations
   - `CHASIS_DRON`: `DRONE_CHASSIS`, `DRONE_CHASSIS_LIGHT`, `DRONE_CHASSIS_HEAVY`
   18 parameters across the sellable products and no component products. The option values of the three 3D products are strings and exactly those of the 3D catalog manifest (`CONTRATO_CATALOGO_3D.md`, section 4). The data model is described in [docs/modelo-de-datos.md](docs/modelo-de-datos.md).
-- **Retired products**: `RETIRED_PRODUCT_CODES` in `scripts/seed.py` (`INTERIOR_STUDY`, `INTERIOR_COMPACT`, `INTERIOR_WIDE`, `TABLE`, `CHAIR`, `EXTERIOR_STUDY`, `EXTERIOR_PERGOLA`, `EXTERIOR_GAZEBO`, `MUSIC_BOX_SMALL`, `MUSIC_BOX`, `MUSIC_BOX_LARGE`). The table and chair example no longer exists in the seed; tests that need a product made of components build it in `tests/legacy_interior.py`. Every run sets `is_active = false` on them when they exist (never deletes: quotations may reference them), so the public catalog no longer lists them. Idempotent.
+- **Retired products**: `RETIRED_PRODUCT_CODES` in `scripts/seed.py` (`INTERIOR_STUDY`, `INTERIOR_COMPACT`, `INTERIOR_WIDE`, `TABLE`, `CHAIR`, `EXTERIOR_STUDY`, `EXTERIOR_PERGOLA`, `EXTERIOR_GAZEBO`, `MUSIC_BOX_SMALL`, `MUSIC_BOX`, `MUSIC_BOX_LARGE`). The table and chair example no longer exists in the seed; tests that need a product made of components build it in `tests/legacy_interior.py`. Every run sets `is_active = false` on them (the only case where the seed overwrites `is_active`) when they exist (never deletes: quotations may reference them), so the public catalog no longer lists them. Idempotent.
 - `uv run python -m scripts.catalog_domain` prints, as JSON, the group, the parameter values and the number of combinations of each template with 3D models (`music-box`: 15, `exterior-study`: 36, `interior-study`: 18), computed from the seed definitions without a database. See "3D catalog domain" below.
 - Sample data (only when `APP_ENV` is `development` or `test`): an `ADMIN` user from `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` when both are set (password at least 12 characters, not `replace_me`). An existing account with that email is never modified. No customer is created.
 - **Every catalog value is PLACEHOLDER** (marked in descriptions, display names and option labels). Replace it with real data before real use. Materials, prices, operations and transport rates are PLACEHOLDER sample data too, see "Seed data: master data" below.

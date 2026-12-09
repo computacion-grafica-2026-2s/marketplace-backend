@@ -19,6 +19,7 @@ Rows are upserted by ``code`` (products), ``(product, name)`` (parameters, compo
 below; rows that are not listed here are left alone. An existing admin account is never modified.
 """
 
+import argparse
 import logging
 import secrets
 import sys
@@ -397,22 +398,53 @@ RETIRED_PRODUCT_CODES: tuple[str, ...] = (
 
 
 def _upsert_product(session: Session, spec: ProductSpec) -> Product:
+    """Creates the product complete, or refreshes only its technical fields.
+
+    Field policy for an existing product: ``inventor_template_id``, ``inventor_template_version`` and
+    ``product_type`` follow the seed (they link the row to the 3D model). ``name``, ``description``,
+    ``category`` and ``is_active`` are decisions of the team (admin API) and are never touched here.
+    Retirement is the only exception, see ``retire_products``.
+    """
     product = session.scalar(select(Product).where(Product.code == spec.code))
     if product is None:
-        product = Product(code=spec.code)
+        product = Product(
+            code=spec.code,
+            name=spec.name,
+            description=spec.description,
+            category=spec.category or "PLACEHOLDER",
+            is_active=True,
+        )
         session.add(product)
-    product.name = spec.name
-    product.description = spec.description
-    product.category = spec.category or "PLACEHOLDER"
     product.product_type = spec.product_type
     product.inventor_template_id = spec.template_id
     product.inventor_template_version = TEMPLATE_VERSION if spec.template_id else None
-    product.is_active = True
     session.flush()
     return product
 
 
-def _upsert_parameter(session: Session, product: Product, order: int, spec: ParamSpec) -> None:
+def _merge_missing_options(
+    existing: list[dict[str, str]] | None, wanted: list[dict[str, str]] | None
+) -> list[dict[str, str]] | None:
+    """The existing options untouched, plus the wanted ones whose ``value`` is not there yet."""
+    if wanted is None:
+        return existing
+    merged = [dict(option) for option in existing or []]
+    known = {option.get("value") for option in merged}
+    merged.extend(dict(option) for option in wanted if option["value"] not in known)
+    return merged
+
+
+def _upsert_parameter(
+    session: Session, product: Product, order: int, spec: ParamSpec, *, refresh: bool = False
+) -> None:
+    """Creates the parameter complete, or refreshes only what the 3D model needs.
+
+    Field policy for an existing parameter: ``inventor_parameter_name`` follows the seed and option values
+    the seed lists but the row lacks are appended (a new 3D value). Everything else (``display_name``,
+    option labels and order, ``default_value``, ``min_value``, ``max_value``, ``step_value``, ``unit``,
+    ``is_required``, ``display_order``) is left as it is. ``refresh=True`` (CLI ``--refresh-parameters``)
+    is the explicit way to reset every field of the seed's parameters to the seed values.
+    """
     row = session.scalar(
         select(ProductParameter).where(
             ProductParameter.product_id == product.id, ProductParameter.name == spec.name
@@ -421,17 +453,23 @@ def _upsert_parameter(session: Session, product: Product, order: int, spec: Para
     if row is None:
         row = ProductParameter(product_id=product.id, name=spec.name)
         session.add(row)
-    row.display_name = spec.display_name
+        refresh = True
+    if refresh:
+        row.display_name = spec.display_name
+        row.data_type = spec.data_type
+        row.default_value = spec.default_value
+        row.min_value = spec.min_value
+        row.max_value = spec.max_value
+        row.step_value = spec.step_value
+        row.unit = spec.unit
+        row.options = spec.options
+        row.is_required = spec.is_required
+        row.display_order = order
+    elif row.data_type == "ENUM":
+        merged = _merge_missing_options(row.options, spec.options)
+        if merged != row.options:
+            row.options = merged
     row.inventor_parameter_name = spec.inventor_parameter_name
-    row.data_type = spec.data_type
-    row.default_value = spec.default_value
-    row.min_value = spec.min_value
-    row.max_value = spec.max_value
-    row.step_value = spec.step_value
-    row.unit = spec.unit
-    row.options = spec.options
-    row.is_required = spec.is_required
-    row.display_order = order
 
 
 def _upsert_component(session: Session, parent: Product, component: Product, spec: ComponentSpec) -> None:
@@ -441,21 +479,24 @@ def _upsert_component(session: Session, parent: Product, component: Product, spe
         )
     )
     if row is None:
-        row = ProductComponent(parent_product_id=parent.id, name=spec.name)
+        row = ProductComponent(parent_product_id=parent.id, name=spec.name, is_active=True)
         session.add(row)
     row.component_product_id = component.id
     row.quantity_formula = spec.quantity_formula
-    row.is_active = True
 
 
-def seed_reference_data(session: Session) -> None:
-    """Catalog products, parameter definitions and components (PLACEHOLDER values)."""
+def seed_reference_data(session: Session, *, refresh_parameters: bool = False) -> None:
+    """Catalog products, parameter definitions and components (PLACEHOLDER values).
+
+    Existing rows keep what people edited (see ``_upsert_product`` and ``_upsert_parameter``).
+    ``refresh_parameters`` resets the parameters of the seed's products to the seed values.
+    """
     by_code: dict[str, Product] = {}
     for spec in CATALOG:
         product = _upsert_product(session, spec)
         by_code[spec.code] = product
         for order, param in enumerate(spec.parameters, start=1):
-            _upsert_parameter(session, product, order * 10, param)
+            _upsert_parameter(session, product, order * 10, param, refresh=refresh_parameters)
         for comp in spec.components:
             _upsert_component(session, product, by_code[comp.component_code], comp)
     retire_products(session)
@@ -1173,20 +1214,29 @@ def seed_sample_data(session: Session, settings: Settings) -> None:
     _seed_operations(session)
 
 
-def run(session: Session, settings: Settings) -> None:
+def run(session: Session, settings: Settings, *, refresh_parameters: bool = False) -> None:
     """Reference data always, sample data in development and test. One transaction."""
-    seed_reference_data(session)
+    seed_reference_data(session, refresh_parameters=refresh_parameters)
     if settings.APP_ENV in SAMPLE_DATA_ENVIRONMENTS:
         seed_sample_data(session, settings)
     session.commit()
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Seeds the catalog and, in development and test, sample data."
+    )
+    parser.add_argument(
+        "--refresh-parameters",
+        action="store_true",
+        help="reset every field of the seed's product parameters to the seed values",
+    )
+    args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     settings = load_settings_or_exit()
     try:
         with get_session_factory()() as session:
-            run(session, settings)
+            run(session, settings, refresh_parameters=args.refresh_parameters)
     except SeedError as exc:
         print(f"Seed failed: {exc}", file=sys.stderr)
         return 1
