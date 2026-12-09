@@ -57,8 +57,8 @@ from app.infrastructure.job_queue.policy import (
     JitterSource,
 )
 from app.infrastructure.job_queue.queue import ClaimedJob, FinalHook, NonRetryableJobError
+from app.infrastructure.pdf_store import build_pdf_store
 from app.infrastructure.persistence import registry  # noqa: F401  (registers every table for foreign keys)
-from app.modules.cad.storage import PdfDirectory
 from app.modules.notifications import order_email, quotation_email
 from app.modules.notifications.errors import EmailRetryableError
 from app.modules.notifications.ports import EmailDependencies, PdfStore
@@ -122,7 +122,7 @@ class EmailWorker:
             settings=settings,
             clock=clock,
             sender=sender,
-            pdfs=pdfs if pdfs is not None else PdfDirectory(settings.CAD_TEMP_DIRECTORY),
+            pdfs=pdfs if pdfs is not None else build_pdf_store(settings),
             issue_token=tokens.revoke_and_issue,
             revoke_tokens=tokens.revoke_live_tokens,
             lookup_order=orders_service.get_order_summary,

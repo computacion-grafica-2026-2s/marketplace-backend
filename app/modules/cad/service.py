@@ -53,7 +53,9 @@ from app.infrastructure.job_queue.queue import (
     JobFinalState,
     LockExtension,
 )
-from app.modules.cad import contract, storage
+from app.infrastructure.pdf_store.base import TempPdfStore
+from app.infrastructure.pdf_store.errors import PdfStoreError
+from app.modules.cad import contract
 from app.modules.cad.errors import (
     CadJobNotClaimedError,
     CadJobNotFoundError,
@@ -378,22 +380,31 @@ class _Applied(StrEnum):
     QUOTATION_STATE = "QUOTATION_STATE"
 
 
+def _delete_quietly(store: TempPdfStore, ref: str) -> None:
+    """Drop a copy nothing refers to. A store failure here must not hide the error being handled; the
+    hourly sweep removes what is left."""
+    try:
+        store.delete(ref)
+    except PdfStoreError:
+        logger.warning("temporary pdf could not be deleted, the sweep will remove it")
+
+
 def _record_success(
     ctx: WorkflowContext, view: _JobView, declared: dict[str, Any], stream: BinaryIO
 ) -> ResultOutcome:
     data = _read_limited(stream, ctx.settings.CAD_MAX_PDF_BYTES)
     digest = _verify_pdf(data, declared)
-    directory = ctx.settings.CAD_TEMP_DIRECTORY
-    ref = storage.store_pdf(directory, data)
+    store = ctx.pdfs
+    ref = store.put(data)
     try:
         applied = _apply_success(ctx, view.id, ref, digest, len(data))
     except BaseException:
-        storage.delete_pdf(directory, ref)
+        _delete_quietly(store, ref)
         raise
     if applied is _Applied.ACCEPTED:
         logger.info("cad result recorded", extra={"job_id": str(view.id), "success": True})
         return ResultOutcome(STATUS_SUCCEEDED, ResultStatus.RECORDED)
-    storage.delete_pdf(directory, ref)
+    _delete_quietly(store, ref)
     if applied is _Applied.QUOTATION_STATE:
         raise CadQuotationStateError()
     return _after_race(ctx, view.id, _Incoming(True, sha256=digest))

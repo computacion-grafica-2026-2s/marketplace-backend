@@ -33,7 +33,10 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+addopts = "-ra -m 'not integration'"
+markers = [
+    "integration: needs a real service (MinIO) from the environment; excluded by default, run with -m integration",
+]
 
 [tool.ruff]
 line-length = 110
@@ -59,6 +62,7 @@ ignore_missing_imports = true
 "tests/cad/*.py" = ["F811"]
 "tests/catalog/*.py" = ["F811"]
 "tests/notifications/*.py" = ["F811"]
+"tests/pdf_store/*.py" = ["F811"]
 "tests/orders/*.py" = ["F811"]
 "tests/admin/*.py" = ["F811"]
 
@@ -109,7 +113,7 @@ layers = [
 [[tool.importlinter.contracts]]
 name = "Infrastructure packages know no feature module"
 type = "forbidden"
-source_modules = ["app.infrastructure.job_queue", "app.infrastructure.catalog"]
+source_modules = ["app.infrastructure.job_queue", "app.infrastructure.catalog", "app.infrastructure.pdf_store"]
 forbidden_modules = ["app.modules", "app.workers", "app.main"]
 
 [[tool.importlinter.contracts]]
@@ -118,7 +122,7 @@ type = "forbidden"
 source_modules = ["app.core", "app.modules", "app.infrastructure"]
 forbidden_modules = ["app.main", "app.workers"]
 [[tool.importlinter.contracts]]
-name = "The S3 client stays inside the catalog infrastructure"
+name = "The S3 client stays inside the catalog and PDF store infrastructure"
 type = "forbidden"
 source_modules = ["app.core", "app.modules", "app.infrastructure.job_queue", "app.infrastructure.email"]
-forbidden_modules = ["boto3", "botocore", "app.infrastructure.catalog.s3"]
+forbidden_modules = ["boto3", "botocore", "app.infrastructure.catalog.s3", "app.infrastructure.pdf_store.s3"]

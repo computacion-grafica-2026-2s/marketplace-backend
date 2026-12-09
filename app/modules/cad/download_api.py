@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from app.core.clock import Clock, get_clock
@@ -22,6 +22,7 @@ router = APIRouter(prefix="/downloads", tags=["downloads"])
     responses={200: {"content": {"application/pdf": {}}}, 404: {"description": "Invalid, expired or gone"}},
 )
 def download_quotation_pdf(
+    request: Request,
     quotation_id: str,
     session: Annotated[Session, Depends(get_session)],
     settings: Annotated[Settings, Depends(get_app_settings)],
@@ -36,6 +37,7 @@ def download_quotation_pdf(
         expires=expires,
         signature=signature,
         now=clock(),
+        pdf_store=request.app.state.pdf_store,
     )
     return Response(
         content=content,

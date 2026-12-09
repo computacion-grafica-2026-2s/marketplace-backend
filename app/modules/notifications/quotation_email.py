@@ -57,6 +57,7 @@ from app.infrastructure.email.base import Attachment, EmailMessage, SendResult, 
 from app.infrastructure.job_queue import queue as job_queue
 from app.infrastructure.job_queue.policy import CLEANUP_TEMP_PDF, WORKER_BACKEND
 from app.infrastructure.job_queue.queue import ClaimedJob, FinalHook, NonRetryableJobError
+from app.infrastructure.pdf_store.errors import PdfStoreError
 from app.modules.notifications import rendering, repository
 from app.modules.notifications.errors import EmailRetryableError
 from app.modules.notifications.ports import EmailDependencies
@@ -193,7 +194,7 @@ def _delete_pdf_quietly(deps: EmailDependencies, ref: object) -> None:
     if isinstance(ref, str) and deps.pdfs.is_valid_ref(ref):
         try:
             deps.pdfs.delete(ref)
-        except OSError:
+        except (OSError, PdfStoreError):
             logger.warning("temporary pdf could not be deleted")
 
 
@@ -299,7 +300,14 @@ def send_quotation_email(deps: EmailDependencies, job: ClaimedJob) -> dict[str, 
     if not isinstance(ref, str) or not deps.pdfs.is_valid_ref(ref):
         _fail_quotation(deps, quotation_id, REASON_PDF_MISSING)
         raise NonRetryableJobError("invalid temp_pdf_ref")
-    pdf = deps.pdfs.read(ref)
+    try:
+        pdf = deps.pdfs.read(ref)
+    except PdfStoreError as exc:
+        # The store itself failed (an S3 outage or a refused key): not the same as "the PDF is gone".
+        if exc.retryable:
+            raise EmailRetryableError(exc.code) from None
+        _fail_quotation(deps, quotation_id, REASON_PDF_MISSING)
+        raise NonRetryableJobError(exc.code) from None
     if pdf is None:
         _fail_quotation(deps, quotation_id, REASON_PDF_MISSING)
         raise NonRetryableJobError("the temporary PDF is missing")

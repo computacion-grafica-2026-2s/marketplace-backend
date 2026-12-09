@@ -57,6 +57,8 @@ from app.infrastructure.job_queue.policy import (
     JitterSource,
 )
 from app.infrastructure.job_queue.queue import ClaimedJob, FinalHook, NonRetryableJobError
+from app.infrastructure.pdf_store import build_pdf_store
+from app.infrastructure.pdf_store.base import TempPdfStore
 from app.infrastructure.persistence import registry  # noqa: F401  (registers every table for foreign keys)
 from app.modules.cad import catalog_flow
 from app.modules.cad import cleanup as cad_cleanup
@@ -90,6 +92,7 @@ class QuotationWorker:
         clock: Clock = utc_now,
         jitter: JitterSource = random.random,
         catalog: CatalogService | None = None,
+        pdf_store: TempPdfStore | None = None,
     ) -> None:
         self.factory = factory
         self.settings = settings
@@ -102,7 +105,9 @@ class QuotationWorker:
         self._last_recovery: datetime | None = None
         # Built from the settings unless a test passes one. None when CATALOG_ENABLED is false.
         catalog = catalog or build_catalog_service(settings, clock)
-        context = WorkflowContext(factory, settings, clock, catalog)
+        # Built from the settings (TEMP_PDF_STORE) unless a test passes one.
+        pdf_store = pdf_store or build_pdf_store(settings)
+        context = WorkflowContext(factory, settings, clock, catalog, pdf_store)
         self.register(
             CALCULATE_QUOTATION,
             lambda job: calculation.calculate_quotation(context, job),
