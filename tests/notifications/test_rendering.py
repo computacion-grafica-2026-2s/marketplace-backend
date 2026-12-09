@@ -208,3 +208,71 @@ def test_order_confirmation_content_and_escaping() -> None:
     assert "estimación no disponible" in unavailable.text_body
     assert "estimación no disponible" in unavailable.html_body
     assert "Total:" not in unavailable.text_body  # no total given
+
+
+VIEWER_URL = "http://localhost:3000/quotations/0f8fad5b-d9cb-469f-a165-70867728950e"
+
+
+def _assert_viewer_block(rendered: rendering.RenderedEmail, url: str) -> None:
+    text, html = rendered.text_body, rendered.html_body
+    for body in (text, html):
+        assert "Adobe Acrobat Reader" in body
+        assert "barra amarilla" in body
+        assert "Confiar en este documento una vez" in body
+        assert "iniciar sesión" in body
+    assert "CÓMO VER EL MODELO 3D" in text and "Cómo ver el modelo 3D" in html
+    assert f"en el navegador (requiere iniciar sesión con tu cuenta): {url}" in text
+    assert f'href="{url}"' in html and "Ver el modelo en el navegador" in html
+
+
+def test_viewer_block_with_attachment() -> None:
+    rendered = rendering.render_quotation_email(make_input(viewer_url=VIEWER_URL))
+    _assert_viewer_block(rendered, VIEWER_URL)
+    assert "/confirm/" not in rendered.html_body.split("Cómo ver el modelo 3D")[1]  # no token in the link
+
+
+def test_viewer_block_with_download_link() -> None:
+    rendered = rendering.render_quotation_email(
+        make_input(
+            viewer_url=VIEWER_URL,
+            delivery_mode="DOWNLOAD_LINK",
+            download_url="http://localhost:8000/dl/x",
+            download_expires_at=datetime(2026, 12, 3, 9, 0, tzinfo=UTC),
+        )
+    )
+    assert "demasiado grande" in rendered.text_body
+    _assert_viewer_block(rendered, VIEWER_URL)
+
+
+def test_viewer_block_without_url_omits_the_browser_alternative() -> None:
+    rendered = rendering.render_quotation_email(make_input())
+    assert "Adobe Acrobat Reader" in rendered.text_body and "Adobe Acrobat Reader" in rendered.html_body
+    assert "Ver el modelo en el navegador" not in rendered.html_body
+    assert "Ver el modelo en el navegador" not in rendered.text_body
+    assert "/quotations/" not in rendered.text_body
+
+
+def test_viewer_url_is_escaped_in_html() -> None:
+    hostile = 'http://localhost:3000/quotations/"onmouseover="alert(1)'
+    rendered = rendering.render_quotation_email(make_input(viewer_url=hostile))
+    assert 'href="http://localhost:3000/quotations/"onmouseover' not in rendered.html_body
+    assert "&#34;onmouseover" in rendered.html_body
+
+
+def test_order_email_has_the_short_viewer_hint_with_the_order_link() -> None:
+    order_url = "http://localhost:3000/orders/b1b2c3d4-0000-4000-8000-000000000001"
+    rendered = rendering.render_order_confirmation_email(
+        OrderEmailInput(
+            order_id="b1b2c3d4-0000-4000-8000-000000000001",
+            product_name="X",
+            confirmed_at=datetime(2026, 11, 25, 9, 0, tzinfo=UTC),
+            estimate_status="UNAVAILABLE",
+            estimated_delivery_date=None,
+            order_url=order_url,
+        )
+    )
+    assert "Adobe Acrobat Reader" in rendered.text_body and "Adobe Acrobat Reader" in rendered.html_body
+    assert f"con tu sesión iniciada: {order_url}" in rendered.text_body
+    assert (
+        f'href="{order_url}"' in rendered.html_body and "ver el modelo en el navegador" in rendered.html_body
+    )

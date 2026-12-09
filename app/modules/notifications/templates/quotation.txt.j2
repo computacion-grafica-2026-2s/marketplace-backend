@@ -45,5 +45,11 @@ El PDF de la cotización es demasiado grande para adjuntarlo. Descárgalo aquí 
 {{ c.download_url }}
 {%- endif %}
 
+CÓMO VER EL MODELO 3D
+1. Abre el PDF con Adobe Acrobat Reader en un computador. No funciona en el navegador ni en el celular: allí solo verás una imagen.
+2. Si aparece una barra amarilla, pulsa "Opciones" y luego "Confiar en este documento una vez" (o "siempre").
+{% if c.viewer_url -%}
+3. ¿No tienes Acrobat? Ver el modelo en el navegador (requiere iniciar sesión con tu cuenta): {{ c.viewer_url }}
+{% endif %}
 --
 Recibes este correo porque solicitaste una cotización en {{ c.brand }}. Si no fuiste tú, ignóralo: no se creará ningún pedido.

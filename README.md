@@ -642,6 +642,15 @@ table-based layout with inline styles (header with the brand, hidden preheader, 
 customer is greeted by name. Price lines are labelled in Spanish by their code; English disclaimers stored in older
 quotation snapshots are shown in Spanish.
 
+**3D viewer hint ("Cómo ver el modelo 3D").** The PDF is a 3D PDF that is interactive only in desktop Adobe Acrobat
+Reader, which shows a yellow bar that the user must accept ("Opciones", "Confiar en este documento una vez/siempre").
+The quotation email (both delivery modes, `ATTACHMENT` and `DOWNLOAD_LINK`; HTML and text) therefore has a short block
+with these steps and a button "Ver el modelo en el navegador" to `{APP_BASE_URL}/quotations/{quotation_id}`, with a
+sentence saying that the page requires login. The link comes from the new `QuotationEmailInput.viewer_url` (set in
+`quotation_email.py`; when empty the browser alternative is left out) and never carries the confirmation token. The
+order confirmation email has a shorter version of the hint linking to the existing `{APP_BASE_URL}/orders/{order_id}`
+page (`order_url`). Values are escaped like the rest of the HTML templates. Sending and attachments are unchanged.
+
 ### Settings
 
 | Variable | Default | Meaning |

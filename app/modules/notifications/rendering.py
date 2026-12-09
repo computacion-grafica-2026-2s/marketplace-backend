@@ -139,6 +139,8 @@ class QuotationEmailInput:
     download_expires_at: datetime | None = None
     disclaimer: str = DISCLAIMER
     customer_name: str | None = None
+    # Web 3D viewer page (requires login). Empty: the browser alternative is left out of the email.
+    viewer_url: str = ""
 
 
 # --------------------------------------------------------------------------------------- formatting
@@ -318,6 +320,7 @@ def render_quotation_email(data: QuotationEmailInput) -> RenderedEmail:
         "confirm_url": data.confirm_url,
         "delivery_mode": data.delivery_mode,
         "download_url": data.download_url,
+        "viewer_url": data.viewer_url,
         "download_expires_text": (
             format_moment(data.download_expires_at) if data.download_expires_at else None
         ),
@@ -357,6 +360,7 @@ def render_order_confirmation_email(data: OrderEmailInput) -> RenderedEmail:
         "delivery_date": format_date(data.estimated_delivery_date) if data.estimated_delivery_date else None,
         "disclaimer": localized_disclaimer(data.disclaimer),
         "order_url": data.order_url,
+        "viewer_url": data.order_url,
         "total": money_es(data.total_price) if data.total_price is not None else None,
         "currency": data.currency or "",
     }
