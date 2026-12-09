@@ -248,7 +248,8 @@ def test_viewer_block_without_url_omits_the_browser_alternative() -> None:
     rendered = rendering.render_quotation_email(make_input())
     assert "Adobe Acrobat Reader" in rendered.text_body and "Adobe Acrobat Reader" in rendered.html_body
     assert "Ver el modelo en el navegador" not in rendered.html_body
-    assert "en el navegador" not in rendered.text_body
+    assert "Ver el modelo en el navegador" not in rendered.text_body
+    assert "/quotations/" not in rendered.text_body
 
 
 def test_viewer_url_is_escaped_in_html() -> None:
