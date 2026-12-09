@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.modules.authentication import passwords
-from app.modules.production.models import ProductComponent
+from app.modules.materials.models import Material
+from app.modules.production.models import OperationMaterial, ProductComponent, ProductionOperation
 from app.modules.products.models import Product, ProductParameter
 from app.modules.users.models import User
 from scripts import seed
@@ -381,3 +382,54 @@ def test_cli_fails_cleanly_with_a_weak_admin_password(empty_db: URL) -> None:
     with Session(engine) as session:
         assert counts(session)["products"] == 0  # one transaction: nothing was committed
     engine.dispose()
+
+
+def test_reseeding_drops_stale_material_links_of_seeded_steps_only(empty_db: URL, settings: Settings) -> None:
+    """A base seeded with an older specification keeps ROOF_PANEL on the umbrella step until re-seeding."""
+    configured = make_settings(settings, APP_ENV="test")
+    engine = create_engine(empty_db)
+    with Session(engine) as session:
+        seed.run(session, configured)
+        session.commit()
+    with Session(engine) as session:
+        roof = session.scalars(select(Material).where(Material.code == "ROOF_PANEL")).one()
+        pole = session.scalars(select(Material).where(Material.code == "UMBRELLA_POLE")).one()
+        product = session.scalars(select(Product).where(Product.code == "EXTERIOR_TABLE_3D")).one()
+        umbrella = session.scalars(
+            select(ProductionOperation).where(
+                ProductionOperation.product_id == product.id,
+                ProductionOperation.name == "Fabricación de la sombrilla",
+            )
+        ).one()
+        manual = ProductionOperation(
+            product_id=product.id, name="Paso manual", operation_type="FABRICATION", duration_days=1
+        )
+        session.add(manual)
+        session.flush()
+        session.add_all(
+            [
+                OperationMaterial(operation_id=umbrella.id, material_id=roof.id, quantity_formula="4"),
+                OperationMaterial(operation_id=manual.id, material_id=roof.id, quantity_formula="2"),
+            ]
+        )
+        session.commit()
+        umbrella_id, manual_id, roof_id, pole_id = umbrella.id, manual.id, roof.id, pole.id
+
+    with Session(engine) as session:
+        seed.run(session, configured)
+        session.commit()
+    with Session(engine) as session:
+        on_umbrella = set(
+            session.scalars(
+                select(OperationMaterial.material_id).where(OperationMaterial.operation_id == umbrella_id)
+            )
+        )
+        on_manual = set(
+            session.scalars(
+                select(OperationMaterial.material_id).where(OperationMaterial.operation_id == manual_id)
+            )
+        )
+    engine.dispose()
+    assert roof_id not in on_umbrella  # the stale link is gone
+    assert pole_id in on_umbrella and len(on_umbrella) == 3  # the three current materials stay
+    assert on_manual == {roof_id}  # a step created by hand is not touched

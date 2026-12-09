@@ -1126,6 +1126,14 @@ def _seed_operations(
                 link = OperationMaterial(operation_id=row.id, material_id=materials[material_code].id)
                 session.add(link)
             link.quantity_formula = formula
+        # A material the current specification no longer lists for this seeded step is dropped (an older
+        # seed left it, and it would still be priced). Operations outside the specification are not touched.
+        kept = {materials[code].id for code, _ in spec.materials}
+        for stale_link in session.scalars(
+            select(OperationMaterial).where(OperationMaterial.operation_id == row.id)
+        ):
+            if stale_link.material_id not in kept:
+                session.delete(stale_link)
         for component_name in spec.component_inputs:
             component = session.scalar(
                 select(ProductComponent).where(
