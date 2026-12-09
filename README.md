@@ -145,8 +145,29 @@ Design:
 - Access token: JWT HS256 signed with `APP_SECRET_KEY`, 15 minutes, claims `sub`, `role`, `exp`, `iat`, `jti`. Only HS256 is accepted (`none` and other algorithms are rejected). `require_user` loads the user from the database on every request, so the role and `is_active` come from the database, not the token.
 - Refresh token: 256-bit random URL-safe string, only its SHA-256 is stored in `refresh_tokens`, valid 14 days, single use. Cookie `refresh_token`: HttpOnly, SameSite=Lax, path `/api/v1/auth`, `Secure` whenever `APP_ENV` is not `development` or `test`.
 - Dependencies for routers: `require_user` and `require_admin` in `app/modules/authentication/dependencies.py` (401 without a valid token, 403 for a non-admin).
-- Rate limiter: in-process sliding window (`app/modules/authentication/rate_limit.py`), no Redis and no table. **Single-process only**: with several workers or containers the effective limit is multiplied by their number. The client IP is the TCP peer address; `X-Forwarded-For` is not trusted, so behind a reverse proxy every client shares the proxy address until a trusted-proxy setting is added. 429 uses code `RATE_LIMITED` and a `Retry-After` header.
+- Rate limiter: in-process sliding window (`app/modules/authentication/rate_limit.py`), no Redis and no table. **Single-process only**: with several workers or containers the effective limit is multiplied by their number. By default the client IP is the TCP peer address and `X-Forwarded-For` is ignored, so behind a reverse proxy every client would share the proxy address. Set `TRUSTED_PROXY_SECRET` to deploy behind a proxy (see "Deployment behind a trusted proxy"). 429 uses code `RATE_LIMITED` and a `Retry-After` header.
 - Expired and revoked `refresh_tokens` rows are not deleted yet (a cleanup job belongs with the later job-queue work).
+
+#### Deployment behind a trusted proxy
+
+When the browser talks only to the frontend and the frontend forwards `/api/v1/*` to this backend, the backend sees the frontend's address for every client. `TRUSTED_PROXY_SECRET` (optional, empty = off) lets the proxy tell the backend the real client IP. The single decision point is `app/core/client_ip.py`, used through `client_ip(request)` by the register, login and confirmation limiters. Refresh, logout and quotation creation have no per-IP limit (quotations are limited per user), and the access log does not record IPs.
+
+Header contract (the proxy must send both on every forwarded request):
+
+| Header | Value |
+| --- | --- |
+| `X-Proxy-Secret` | Exactly the value of `TRUSTED_PROXY_SECRET`. Sent once; a duplicated header is not trusted. |
+| `X-Forwarded-For` | One IPv4 or IPv6 address: the real client's. The proxy must replace any value sent by the client, not append to it. |
+
+Rules:
+
+- Secret not configured: the TCP peer address is used and both headers are ignored, even if sent.
+- Secret configured and `X-Proxy-Secret` correct (constant-time comparison): the client IP is the **last** element of `X-Forwarded-For` (several header lines count as one comma-separated list). The last element is the one written by the nearest hop, which is the trusted proxy; earlier elements are controlled by the client. Taking the first would let a client choose its own counter.
+- Secret wrong or missing, `X-Forwarded-For` missing, or its last element not a valid IP (garbage, port, zone id, empty): the TCP peer address is used. There is no search for an earlier valid element.
+- IPv6 addresses are normalised (compressed, lower case) so equivalent spellings share one counter.
+- The secret has at least 16 characters (32 in `APP_ENV=production`, and never `replace_me`). Startup errors name `TRUSTED_PROXY_SECRET`, never its value. The secret and the `X-Proxy-Secret` header are not logged, echoed, or listed in OpenAPI.
+- Keep the backend on a private network only reachable by the proxy; the secret is the second line of defence, not a replacement.
+- Per-account login limits are unchanged and still apply across all clients.
 
 TODO (not implemented, documented later item): password recovery (single-use token, 30 minutes, stored hashed, generic response that does not reveal whether the email exists). It needs the email sender and probably a table for reset tokens.
 
