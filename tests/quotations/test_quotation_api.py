@@ -461,11 +461,13 @@ def test_status_and_detail_before_the_calculation(
         "created_at",
         "expires_at",
         "order_id",
+        "can_confirm",
     }
     assert detail["status"] == "PENDING" and detail["estimate_status"] == "PENDING"
     assert detail["total_price"] is None and detail["stage_durations"] is None
     assert detail["price_breakdown"] == [] and detail["estimated_delivery_date"] is None
     assert detail["order_id"] is None
+    assert detail["can_confirm"] is False
     assert "not a carrier commitment" in detail["estimate_disclaimer"]
     assert detail["product"]["code"] == "INTERIOR_STUDY"
     assert detail["configuration"] == {"has_drawer": False, "table_width": "1200", "wood_finish": "oak"}
