@@ -34,7 +34,7 @@ ATTACHMENT = "ATTACHMENT"
 DOWNLOAD_LINK = "DOWNLOAD_LINK"
 
 BRAND_NAME = "Nexora"
-BRAND_TAGLINE = "Diseño y fabricación a la medida"
+BRAND_TAGLINE = "Productos a tu medida, fabricados con calidad."
 
 DISCLAIMER = (
     "La fecha de entrega es una estimación en días hábiles. El tiempo de transporte es aproximado y no "

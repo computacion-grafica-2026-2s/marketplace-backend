@@ -94,7 +94,7 @@ def test_list_returns_exactly_the_sellable_products(client: TestClient, auth: di
     assert len(body) == len(SELLABLE)
     assert set(seed.RETIRED_PRODUCT_CODES).isdisjoint(p["code"] for p in body)
     assert set(body[0]) == {"id", "code", "name", "description", "category", "image_reference"}
-    assert all("PLACEHOLDER" in p["description"] for p in body)
+    assert all(p["description"] and "PLACEHOLDER" not in p["description"] for p in body)
 
 
 def test_inactive_products_are_hidden_and_restored(

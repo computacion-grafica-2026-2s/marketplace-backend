@@ -1046,6 +1046,22 @@ chair needs a 2-day procurement node beside the table fabrication; the total is 
 tied critical paths is "chosen" (and so the stage breakdown 0/5/1/1/3 versus 2/3/1/1/3) depends on the random UUIDs. With stock
 for the chair the breakdown is 0/5/1/1/3.
 
+### Updating the product texts of an existing database
+
+The seed never overwrites `name` or `description` of a product that already exists, so changes to the customer-facing
+wording in `scripts/seed.py` only reach new databases. For an existing database (for example production) run
+`scripts/update_product_texts.py`. It sets only `name` and `description`, matched by `code`, for `MUSIC_BOX_3D`,
+`EXTERIOR_TABLE_3D`, `INTERIOR_DESK_3D`, `DRONE_CHASSIS`, `DRONE_CHASSIS_LIGHT` and `DRONE_CHASSIS_HEAVY`, taking the values
+from the seed. It never touches category, active flag or anything else, skips (and reports) a product that does not
+exist, and is idempotent. It reads `DATABASE_URL` from the environment and never prints it.
+
+```bash
+uv run python -m scripts.update_product_texts --dry-run   # shows before/after, writes nothing
+uv run python -m scripts.update_product_texts             # applies the changes
+```
+
+Always run `--dry-run` first and review the output.
+
 ## Layout
 
 ```text

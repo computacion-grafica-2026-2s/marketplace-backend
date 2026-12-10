@@ -98,7 +98,7 @@ def test_catalog_content(empty_db: URL) -> None:
             assert product.inventor_template_version == "PLACEHOLDER-1"
             assert product.category is not None and product.category != "PLACEHOLDER"
             assert product.description is not None
-            assert "PLACEHOLDER" in product.description
+            assert "PLACEHOLDER" not in product.description
             params = list(
                 session.scalars(select(ProductParameter).where(ProductParameter.product_id == product.id))
             )
