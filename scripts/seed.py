@@ -101,8 +101,9 @@ CATALOG: list[ProductSpec] = [
         code="INTERIOR_DESK_3D",
         name="Escritorio de estudio con silla",
         description=(
-            "Escritorio de estudio con su silla. Se elige el ancho del escritorio (120, 140 o 160 cm), "
-            f"si lleva cajonera con cajón y el acabado de la madera. {PLACEHOLDER_NOTE}"
+            "Escritorio con su silla para estudiar o trabajar en casa con comodidad. Eliges el ancho, "
+            "si lleva cajón y el acabado de la madera. Se fabrica con materiales de buena calidad "
+            "y acabados cuidados."
         ),
         product_type="SELLABLE",
         category="MUEBLE_INTERIOR",
@@ -152,8 +153,9 @@ CATALOG: list[ProductSpec] = [
         code="EXTERIOR_TABLE_3D",
         name="Mesa con bancas y sombrilla",
         description=(
-            "Mesa de exterior con bancas y, opcionalmente, sombrilla. Se elige la forma de la mesa, "
-            f"la capacidad, el estado de la sombrilla y el acabado. {PLACEHOLDER_NOTE}"
+            "Mesa con bancas y sombrilla opcional para reunir a la familia y los amigos al aire libre. "
+            "Eliges la forma, la capacidad y el acabado. Se fabrica con materiales tratados "
+            "para resistir la intemperie."
         ),
         product_type="SELLABLE",
         category="MUEBLE_EXTERIOR",
@@ -212,8 +214,8 @@ CATALOG: list[ProductSpec] = [
         code="MUSIC_BOX_3D",
         name="Caja musical",
         description=(
-            "Caja musical de madera con mecanismo de cuerda. Se elige el diseño de la tapa "
-            f"y el tamaño de la caja. {PLACEHOLDER_NOTE}"
+            "Caja musical de madera, un regalo para guardar recuerdos. Eliges el diseño de la tapa "
+            "y el tamaño. Se arma y se afina con cuidado, con materiales de buena calidad."
         ),
         product_type="SELLABLE",
         category="CAJA_MUSICAL",
@@ -251,7 +253,10 @@ CATALOG: list[ProductSpec] = [
     ProductSpec(
         code="DRONE_CHASSIS",
         name="Chasis dron mediano",
-        description=f"Chasis de cuadricóptero, tamaño mediano. {PLACEHOLDER_NOTE}",
+        description=(
+            "Estructura de tamaño mediano para armar tu dron de uso general. "
+            "Se fabrica con materiales livianos y resistentes."
+        ),
         product_type="SELLABLE",
         category="CHASIS_DRON",
         template_id="drone-chassis",
@@ -294,7 +299,10 @@ CATALOG: list[ProductSpec] = [
     ProductSpec(
         code="DRONE_CHASSIS_LIGHT",
         name="Chasis dron ligero de carreras",
-        description=f"Chasis de dron ligero para carreras. {PLACEHOLDER_NOTE}",
+        description=(
+            "Estructura ligera para drones de carreras, pensada para volar rápido. "
+            "Se fabrica con materiales livianos y resistentes."
+        ),
         product_type="SELLABLE",
         category="CHASIS_DRON",
         template_id="drone-chassis",
@@ -337,7 +345,10 @@ CATALOG: list[ProductSpec] = [
     ProductSpec(
         code="DRONE_CHASSIS_HEAVY",
         name="Chasis dron pesado de carga",
-        description=f"Chasis de dron pesado para carga. {PLACEHOLDER_NOTE}",
+        description=(
+            "Estructura reforzada para drones que llevan carga. "
+            "Se fabrica con materiales resistentes, pensada para soportar el peso."
+        ),
         product_type="SELLABLE",
         category="CHASIS_DRON",
         template_id="drone-chassis",
