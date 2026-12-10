@@ -1,4 +1,8 @@
-"""Routes: POST /products/{id}/validate-configuration (no persistence) and POST /products/{id}/model."""
+"""Routes: POST /products/{id}/validate-configuration (no persistence) and POST /products/{id}/model.
+
+Both are public. The model route signs storage URLs, so it is limited per client IP
+(``MODEL_RATE_LIMIT_PER_MINUTE``).
+"""
 
 import uuid
 from typing import Annotated
@@ -6,9 +10,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings
 from app.core.database import get_session
 from app.infrastructure.catalog.service import CatalogService
-from app.modules.authentication.dependencies import require_user
+from app.modules.authentication.dependencies import client_ip, enforce, get_app_settings, get_rate_limiter
+from app.modules.authentication.rate_limit import RateLimiter, Rule
 from app.modules.configuration import domain, service
 from app.modules.configuration.schemas import (
     ConfigurationErrorResponse,
@@ -17,9 +23,21 @@ from app.modules.configuration.schemas import (
     ModelPartResponse,
     ProductModelResponse,
 )
-from app.modules.users.models import User
 
 router = APIRouter(prefix="/products", tags=["products"])
+
+RATE_WINDOW_SECONDS = 60
+
+
+def limit_model_requests(
+    request: Request,
+    limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> None:
+    enforce(
+        limiter,
+        Rule(f"model:ip:{client_ip(request)}", settings.MODEL_RATE_LIMIT_PER_MINUTE, RATE_WINDOW_SECONDS),
+    )
 
 
 def get_catalog(request: Request) -> CatalogService | None:
@@ -32,7 +50,6 @@ def get_catalog(request: Request) -> CatalogService | None:
 def validate_configuration(
     product_id: uuid.UUID,
     body: ConfigurationRequest,
-    _user: Annotated[User, Depends(require_user)],
     session: Annotated[Session, Depends(get_session)],
 ) -> ConfigurationValidationResponse:
     result = service.validate_for_product(session, product_id, body.configuration)
@@ -49,12 +66,12 @@ def validate_configuration(
 @router.post(
     "/{product_id}/model",
     response_model=ProductModelResponse,
+    dependencies=[Depends(limit_model_requests)],
     responses={404: {"description": "Unknown product, or no 3D model (code MODEL_NOT_AVAILABLE)"}},
 )
 def get_product_model(
     product_id: uuid.UUID,
     body: ConfigurationRequest,
-    _user: Annotated[User, Depends(require_user)],
     session: Annotated[Session, Depends(get_session)],
     catalog: Annotated[CatalogService | None, Depends(get_catalog)],
 ) -> ProductModelResponse:

@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, create_engine, select
+from sqlalchemy import Engine, create_engine, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings
@@ -185,18 +185,85 @@ def test_unknown_product_and_malformed_id(client: TestClient, auth: dict[str, st
     assert client.get(f"{PRODUCTS}/not-a-uuid", headers=auth).status_code == 422
 
 
-def test_all_endpoints_require_authentication(client: TestClient, db: Session) -> None:
+def test_catalog_endpoints_are_public(client: TestClient, db: Session) -> None:
     pid = product_id(db, "INTERIOR_DESK_3D")
     calls = [
         client.get(PRODUCTS),
         client.get(f"{PRODUCTS}/{pid}"),
         client.get(f"{PRODUCTS}/{pid}/parameters"),
         client.post(f"{PRODUCTS}/{pid}/validate-configuration", json={"configuration": {}}),
-        client.get(PRODUCTS, headers={"Authorization": "Bearer garbage"}),
+        client.get(PRODUCTS, headers={"Authorization": "Bearer garbage"}),  # an invalid token is ignored
     ]
     for response in calls:
-        assert response.status_code == 401
-        assert error_code(response) == "UNAUTHENTICATED"
+        assert response.status_code == 200, response.text
+
+
+def test_public_catalog_lists_only_active_sellable_products(client: TestClient, db: Session) -> None:
+    db.execute(update(Product).where(Product.code == "MUSIC_BOX_3D").values(is_active=False))
+    db.commit()
+    try:
+        codes = {p["code"] for p in client.get(PRODUCTS).json()}
+        assert codes == SELLABLE - {"MUSIC_BOX_3D"}
+        hidden = product_id(db, "MUSIC_BOX_3D")
+        assert client.get(f"{PRODUCTS}/{hidden}").status_code == 404
+        assert client.get(f"{PRODUCTS}/{hidden}/parameters").status_code == 404
+    finally:
+        db.execute(update(Product).where(Product.code == "MUSIC_BOX_3D").values(is_active=True))
+        db.commit()
+
+
+PRIVATE_WORDS = ("cost", "price", "stock", "inventory", "formula", "margin", "supplier", "material")
+
+
+def test_public_catalog_does_not_leak_private_fields(client: TestClient, db: Session) -> None:
+    pid = product_id(db, "INTERIOR_DESK_3D")
+    listing = client.get(PRODUCTS).json()
+    assert listing and all(
+        set(p) == {"id", "code", "name", "description", "category", "image_reference"} for p in listing
+    )
+    assert set(client.get(f"{PRODUCTS}/{pid}").json()) == {
+        "id",
+        "code",
+        "name",
+        "description",
+        "category",
+        "image_reference",
+    }
+    parameters = client.get(f"{PRODUCTS}/{pid}/parameters").json()
+    assert parameters
+    for row in parameters:
+        assert set(row) == {
+            "name",
+            "display_name",
+            "data_type",
+            "default_value",
+            "min_value",
+            "max_value",
+            "step_value",
+            "unit",
+            "options",
+            "is_required",
+            "display_order",
+        }
+    keys = {key for p in listing for key in p} | {key for row in parameters for key in row}
+    assert not [k for k in keys if any(word in k for word in PRIVATE_WORDS)]
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("get", f"{API_PREFIX}/quotations"),
+        ("post", f"{API_PREFIX}/quotations"),
+        ("get", f"{API_PREFIX}/orders"),
+        ("get", f"{API_PREFIX}/auth/me"),
+        ("get", f"{API_PREFIX}/admin/products"),
+        ("get", f"{API_PREFIX}/admin/orders"),
+    ],
+)
+def test_private_routes_still_require_authentication(client: TestClient, method: str, path: str) -> None:
+    response = client.request(method, path)
+    assert response.status_code == 401, (path, response.text)
+    assert error_code(response) == "UNAUTHENTICATED"
 
 
 # ---------------------------------------------------------------- parameters
