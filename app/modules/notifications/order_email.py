@@ -93,6 +93,7 @@ def send_order_confirmation_email(deps: EmailDependencies, job: ClaimedJob) -> d
             estimate_status=quotation.estimate_status,
             estimated_delivery_date=quotation.estimated_delivery_date,
             order_url=f"{str(deps.settings.APP_BASE_URL).rstrip('/')}/orders/{order.id}",
+            logo_url=rendering.logo_link(str(deps.settings.APP_BASE_URL)),
             customer_name=user.name,
             total_price=quotation.total_price,
             currency=quotation.currency,

@@ -278,3 +278,57 @@ def test_order_email_has_the_short_viewer_hint_with_the_order_link() -> None:
     assert (
         f'href="{order_url}"' in rendered.html_body and "ver el modelo en el navegador" in rendered.html_body
     )
+
+
+def _order_input(**overrides: object) -> OrderEmailInput:
+    values: dict[str, object] = {
+        "order_id": "b1b2c3d4-0000-4000-8000-000000000001",
+        "product_name": "Interior study",
+        "confirmed_at": datetime(2026, 11, 25, 9, 0, tzinfo=UTC),
+        "estimate_status": "AVAILABLE",
+        "estimated_delivery_date": date(2026, 12, 8),
+        "order_url": "http://localhost:3000/orders/b1b2c3d4-0000-4000-8000-000000000001",
+    }
+    values.update(overrides)
+    return OrderEmailInput(**values)  # type: ignore[arg-type]
+
+
+def _logo_tag(html: str) -> str:
+    start = html.index("<img ")
+    return html[start : html.index(">", start) + 1]
+
+
+def test_logo_link_uses_the_app_base_url() -> None:
+    assert rendering.logo_link("http://localhost:3000") == "http://localhost:3000/brand/logo-email.png"
+    assert rendering.logo_link("https://nexora.example/") == "https://nexora.example/brand/logo-email.png"
+
+
+def test_both_emails_carry_the_logo_with_alt_and_fixed_size() -> None:
+    url = rendering.logo_link("https://nexora.example")
+    quotation = rendering.render_quotation_email(make_input(logo_url=url))
+    order = rendering.render_order_confirmation_email(_order_input(logo_url=url))
+    for html in (quotation.html_body, order.html_body):
+        assert html.count("<img ") == 1
+        tag = _logo_tag(html)
+        assert f'src="{url}"' in tag and 'alt="Nexora"' in tag
+        assert 'width="120"' in tag and 'height="32"' in tag and "display: block" in tag
+        assert (
+            "color: #ffffff" in tag
+        )  # the alt text stays readable on the dark header when images are blocked
+
+
+def test_logo_url_changes_with_the_base_url_and_is_escaped() -> None:
+    other = rendering.render_quotation_email(make_input(logo_url=rendering.logo_link("https://otra.example")))
+    assert 'src="https://otra.example/brand/logo-email.png"' in other.html_body
+    hostile = rendering.render_quotation_email(make_input(logo_url='http://x/"onerror="alert(1)'))
+    assert 'src="http://x/"onerror' not in hostile.html_body
+
+
+def test_text_bodies_have_no_logo_and_without_url_the_header_keeps_the_name() -> None:
+    url = rendering.logo_link("http://localhost:3000")
+    with_logo = rendering.render_quotation_email(make_input(logo_url=url))
+    assert "logo-email.png" not in with_logo.text_body and "<img" not in with_logo.text_body
+    order = rendering.render_order_confirmation_email(_order_input(logo_url=url))
+    assert "logo-email.png" not in order.text_body
+    plain = rendering.render_quotation_email(make_input())
+    assert "<img" not in plain.html_body and ">Nexora</div>" in plain.html_body
