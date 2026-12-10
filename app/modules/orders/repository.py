@@ -23,6 +23,19 @@ def lock_token(session: Session, token_hash: bytes) -> ConfirmationToken | None:
     )
 
 
+def lock_tokens_of_quotation(session: Session, quotation_id: uuid.UUID) -> list[ConfirmationToken]:
+    """Every token row of the quotation ``FOR UPDATE`` (web confirmation), in id order, with fresh values."""
+    return list(
+        session.scalars(
+            select(ConfirmationToken)
+            .where(ConfirmationToken.quotation_id == quotation_id)
+            .order_by(ConfirmationToken.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    )
+
+
 def find_token(session: Session, token_hash: bytes) -> ConfirmationToken | None:
     return session.scalar(select(ConfirmationToken).where(ConfirmationToken.token_hash == token_hash))
 

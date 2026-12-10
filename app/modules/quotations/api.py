@@ -60,11 +60,12 @@ def create_quotation(
 def list_quotations(
     user: Annotated[User, Depends(require_user)],
     session: Annotated[Session, Depends(get_session)],
+    clock: Annotated[Clock, Depends(get_clock)],
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     status: QuotationStatusValue | None = None,
 ) -> QuotationPage:
-    return service.list_page(session, user, status, page, page_size)
+    return service.list_page(session, user, status, page, page_size, clock())
 
 
 @router.get("/{quotation_id}", response_model=QuotationResponse)
@@ -72,8 +73,9 @@ def get_quotation(
     quotation_id: uuid.UUID,
     user: Annotated[User, Depends(require_user)],
     session: Annotated[Session, Depends(get_session)],
+    clock: Annotated[Clock, Depends(get_clock)],
 ) -> QuotationResponse:
-    return service.detail(session, user, quotation_id)
+    return service.detail(session, user, quotation_id, clock())
 
 
 @router.get("/{quotation_id}/status", response_model=QuotationStatusResponse)

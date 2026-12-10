@@ -132,10 +132,17 @@ class QuotationResponse(BaseModel):
     created_at: datetime
     expires_at: datetime
     order_id: uuid.UUID | None
+    can_confirm: bool = Field(
+        description="True when the owner can confirm now: status SENT, not expired and no order yet."
+    )
 
     @classmethod
     def from_model(
-        cls, row: Quotation, product: Product | None, order_id: uuid.UUID | None = None
+        cls,
+        row: Quotation,
+        product: Product | None,
+        order_id: uuid.UUID | None,
+        now: datetime,
     ) -> QuotationResponse:
         return cls(
             id=row.id,
@@ -151,6 +158,7 @@ class QuotationResponse(BaseModel):
             created_at=row.created_at,
             expires_at=row.expires_at,
             order_id=order_id,
+            can_confirm=(row.status == sm.SENT and order_id is None and now < row.expires_at),
         )
 
 

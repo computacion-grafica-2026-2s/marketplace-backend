@@ -839,6 +839,54 @@
         }
       }
     },
+    "/api/v1/quotations/{quotation_id}/confirm": {
+      "post": {
+        "tags": [
+          "confirmations"
+        ],
+        "summary": "Confirm the order of one's own quotation from the web (same transaction as the emailed link)",
+        "operationId": "confirm_quotation_order_api_v1_quotations__quotation_id__confirm_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "quotation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Quotation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/orders": {
       "get": {
         "tags": [
@@ -7440,6 +7488,11 @@
               }
             ],
             "title": "Order Id"
+          },
+          "can_confirm": {
+            "type": "boolean",
+            "title": "Can Confirm",
+            "description": "True when the owner can confirm now: status SENT, not expired and no order yet."
           }
         },
         "type": "object",
@@ -7456,7 +7509,8 @@
           "estimate_disclaimer",
           "created_at",
           "expires_at",
-          "order_id"
+          "order_id",
+          "can_confirm"
         ],
         "title": "QuotationResponse"
       },
