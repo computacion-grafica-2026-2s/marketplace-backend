@@ -73,6 +73,8 @@ def test_content_of_the_quotation_email() -> None:
     assert "va adjunto" in text
     html = rendered.html_body
     assert '<html lang="es">' in html and rendering.BRAND_NAME in html
+    assert rendering.BRAND_NAME == "Nexora" and html.count("Nexora") >= 2  # cabecera y pie
+    assert text.startswith("Nexora") and "paramétric" not in text.lower() + html.lower()
     assert 'href="http://localhost:3000/confirm/abc_DEF-123"' in html and "Confirmar pedido" in html
     assert "2 de diciembre de 2026, 04:30 (hora de Colombia)" in html and "8 de diciembre de 2026" in html
 

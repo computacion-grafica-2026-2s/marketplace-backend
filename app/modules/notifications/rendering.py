@@ -33,7 +33,7 @@ TEMPLATE_DIRECTORY = Path(__file__).resolve().parent / "templates"
 ATTACHMENT = "ATTACHMENT"
 DOWNLOAD_LINK = "DOWNLOAD_LINK"
 
-BRAND_NAME = "Productos paramétricos"
+BRAND_NAME = "Nexora"
 BRAND_TAGLINE = "Diseño y fabricación a la medida"
 
 DISCLAIMER = (
