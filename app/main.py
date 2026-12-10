@@ -65,6 +65,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(configuration_api.router, prefix=API_PREFIX)
     app.include_router(quotations_api.router, prefix=API_PREFIX)
     app.include_router(orders_api.confirmations_router, prefix=API_PREFIX)
+    app.include_router(orders_api.quotation_confirm_router, prefix=API_PREFIX)
     app.include_router(orders_api.orders_router, prefix=API_PREFIX)
     app.include_router(orders_api.admin_router, prefix=API_PREFIX)
     # Admin API (role ADMIN only, tag "admin"): every router uses require_admin on every route.

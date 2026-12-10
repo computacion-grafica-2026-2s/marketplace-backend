@@ -81,11 +81,13 @@ def _token_hash(raw_token: str) -> bytes:
     return hash_token(raw_token)
 
 
-def _is_expired(quotation: Quotation, token: ConfirmationToken, now: datetime) -> bool:
+def _is_expired(quotation: Quotation, token: ConfirmationToken | None, now: datetime) -> bool:
     """The expiry rule. ``now >= expires_at`` of the quotation or of the token, or status EXPIRED."""
     if quotation.status not in _EXPIRABLE:
         return False
-    return quotation.status == sm.EXPIRED or now >= quotation.expires_at or now >= token.expires_at
+    if quotation.status == sm.EXPIRED or now >= quotation.expires_at:
+        return True
+    return token is not None and now >= token.expires_at
 
 
 # --------------------------------------------------------------------------------------- preview
@@ -101,9 +103,9 @@ def preview(session: Session, raw_token: str, now: datetime) -> ConfirmationPrev
         raise ConfirmationNotFoundError()
     if _is_expired(quotation, token, now):
         raise QuotationExpiredError()
-    if token.revoked_at is not None:
-        raise TokenRevokedError()
     order = repository.order_for_quotation(session, quotation.id)
+    if token.revoked_at is not None and order is None:
+        raise TokenRevokedError()  # a token revoked by a web confirmation still shows the order
     if quotation.status == sm.SENT and order is None:
         can_confirm, reason = True, None
     elif quotation.status == sm.ACCEPTED or order is not None:
@@ -112,7 +114,7 @@ def preview(session: Session, raw_token: str, now: datetime) -> ConfirmationPrev
         raise ConfirmationNotFoundError()  # any other status is not shown through a token
     product = products_service.get_product_any(session, quotation.product_id)
     return ConfirmationPreview(
-        quotation=QuotationResponse.from_model(quotation, product, None if order is None else order.id),
+        quotation=QuotationResponse.from_model(quotation, product, None if order is None else order.id, now),
         can_confirm=can_confirm,
         reason=reason,
     )
@@ -157,6 +159,67 @@ def _confirm(session: Session, *, user_id: uuid.UUID, raw_token: str, now: datet
     quotation = quotations_service.lock_quotation(session, token.quotation_id)
     if quotation is None or quotation.user_id != user_id:
         raise ConfirmationNotFoundError()
+    return _decide(session, quotation, token, user_id, now)
+
+
+def confirm_quotation_with_retry(
+    session: Session, *, user_id: uuid.UUID, quotation_id: uuid.UUID, now: datetime
+) -> ConfirmationResult:
+    """``confirm_quotation``, repeated when PostgreSQL aborts it as a deadlock victim."""
+    attempt = 1
+    while True:
+        try:
+            return confirm_quotation(session, user_id=user_id, quotation_id=quotation_id, now=now)
+        except OperationalError as exc:
+            deadlock = isinstance(exc.orig, psycopg.errors.DeadlockDetected)
+            if not deadlock or attempt >= MAX_DEADLOCK_ATTEMPTS:
+                raise
+            logger.warning("confirmation deadlock victim, retrying", extra={"attempt": attempt})
+            attempt += 1
+
+
+def confirm_quotation(
+    session: Session, *, user_id: uuid.UUID, quotation_id: uuid.UUID, now: datetime
+) -> ConfirmationResult:
+    """The same transaction, started from the owner's session instead of the emailed token. Raises
+    ``QuotationNotFoundError`` (404) for an unknown or foreign quotation. Commits or rolls back."""
+    try:
+        return _confirm_quotation(session, user_id=user_id, quotation_id=quotation_id, now=now)
+    except BaseException:
+        session.rollback()
+        raise
+
+
+def _confirm_quotation(
+    session: Session, *, user_id: uuid.UUID, quotation_id: uuid.UUID, now: datetime
+) -> ConfirmationResult:
+    # Ownership first, with a plain read: a foreign quotation is a 404 and nothing gets locked.
+    found = quotations_service.find_quotation(session, quotation_id)
+    if found is None or found.user_id != user_id:
+        raise quotations_service.QuotationNotFoundError()
+    session.rollback()  # end the read transaction; the locks below start from fresh rows
+
+    # 1. token rows (same order as the token flow: tokens, then quotation, then materials)
+    tokens = repository.lock_tokens_of_quotation(session, quotation_id)
+    # 2. quotation row
+    quotation = quotations_service.lock_quotation(session, quotation_id)
+    if quotation is None or quotation.user_id != user_id:
+        raise quotations_service.QuotationNotFoundError()
+    live = next((row for row in tokens if row.revoked_at is None), None)
+    return _decide(session, quotation, live, user_id, now, tokens=tokens)
+
+
+def _decide(
+    session: Session,
+    quotation: Quotation,
+    token: ConfirmationToken | None,
+    user_id: uuid.UUID,
+    now: datetime,
+    tokens: list[ConfirmationToken] | None = None,
+) -> ConfirmationResult:
+    """Steps 3 to 10, with the token and the quotation locked. ``tokens`` is given by the web flow, which
+    does not depend on the token: a revoked or missing token does not block it, and success revokes all."""
+    by_token = tokens is None
 
     # 3. an order exists already: repeated request, return it (no write at all)
     existing = repository.order_for_quotation(session, quotation.id)
@@ -170,16 +233,19 @@ def _confirm(session: Session, *, user_id: uuid.UUID, raw_token: str, now: datet
         if quotation.status in (sm.SENT, sm.SENDING_EMAIL):
             sm.transition(quotation, sm.EXPIRED)
             quotation.completed_at = now
-        token.last_outcome = OUTCOME_REJECTED_EXPIRED
-        if token.revoked_at is None:
-            token.revoked_at = now
+        if token is not None:
+            token.last_outcome = OUTCOME_REJECTED_EXPIRED
+        for row in tokens or ([token] if token is not None else []):
+            if row.revoked_at is None:
+                row.revoked_at = now
         session.commit()
         raise QuotationExpiredError()
-    if token.revoked_at is not None:
+    if by_token and token is not None and token.revoked_at is not None:
         raise TokenRevokedError()
     if quotation.status != sm.SENT:
-        token.last_outcome = OUTCOME_REJECTED_STATUS
-        session.commit()
+        if token is not None:
+            token.last_outcome = OUTCOME_REJECTED_STATUS
+            session.commit()
         raise InvalidStatusError()
 
     # 5. lock the materials in id order, 6. check the live stock against the snapshot quantities
@@ -190,8 +256,9 @@ def _confirm(session: Session, *, user_id: uuid.UUID, raw_token: str, now: datet
     stock = inventory.lock_materials(session, [need.material_id for need in requirements])
     shortfalls = inventory.find_shortfalls(stock, requirements)
     if shortfalls:
-        token.last_outcome = OUTCOME_REJECTED_STOCK  # the only write: no order, no reservation
-        session.commit()
+        if token is not None:
+            token.last_outcome = OUTCOME_REJECTED_STOCK  # the only write: no order, no reservation
+            session.commit()
         raise InsufficientStockError(shortfalls)
 
     # 7-10. success path: every reservation write is here and only here
@@ -203,8 +270,12 @@ def _confirm(session: Session, *, user_id: uuid.UUID, raw_token: str, now: datet
     inventory.reserve(session, order.id, requirements, now)
     sm.transition(quotation, sm.ACCEPTED)
     quotation.completed_at = now
-    token.used_at = now
-    token.last_outcome = OUTCOME_CONFIRMED
+    if token is not None:
+        token.used_at = now
+        token.last_outcome = OUTCOME_CONFIRMED
+    for row in tokens or []:
+        if row.revoked_at is None:
+            row.revoked_at = now  # the emailed link now answers "already confirmed" with this order
     job_queue.enqueue(
         session,
         job_type=SEND_ORDER_CONFIRMATION_EMAIL,

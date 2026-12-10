@@ -149,20 +149,22 @@ def get_owned_quotation(session: Session, user: User, quotation_id: uuid.UUID) -
     return quotation
 
 
-def detail(session: Session, user: User, quotation_id: uuid.UUID) -> QuotationResponse:
+def detail(session: Session, user: User, quotation_id: uuid.UUID, now: datetime) -> QuotationResponse:
     quotation = get_owned_quotation(session, user, quotation_id)
     product = products_service.get_product_any(session, quotation.product_id)
     order_id = repository.order_ids_for(session, [quotation.id]).get(quotation.id)
-    return QuotationResponse.from_model(quotation, product, order_id)
+    return QuotationResponse.from_model(quotation, product, order_id, now)
 
 
-def list_page(session: Session, user: User, status: str | None, page: int, page_size: int) -> QuotationPage:
+def list_page(
+    session: Session, user: User, status: str | None, page: int, page_size: int, now: datetime
+) -> QuotationPage:
     rows, total = repository.list_owned(session, user.id, status, page, page_size)
     products = products_service.get_products_by_ids(session, {row.product_id for row in rows})
     order_ids = repository.order_ids_for(session, [row.id for row in rows])
     return QuotationPage(
         items=[
-            QuotationResponse.from_model(row, products.get(row.product_id), order_ids.get(row.id))
+            QuotationResponse.from_model(row, products.get(row.product_id), order_ids.get(row.id), now)
             for row in rows
         ],
         page=page,

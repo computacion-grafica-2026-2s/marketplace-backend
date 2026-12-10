@@ -68,6 +68,9 @@ def limit_confirmations(
 confirmations_router = APIRouter(
     prefix="/confirmations", tags=["confirmations"], dependencies=[Depends(limit_confirmations)]
 )
+quotation_confirm_router = APIRouter(
+    prefix="/quotations", tags=["confirmations"], dependencies=[Depends(limit_confirmations)]
+)
 orders_router = APIRouter(prefix="/orders", tags=["orders"])
 admin_router = APIRouter(prefix="/admin/orders", tags=["admin"])
 
@@ -85,6 +88,23 @@ def confirm_order(
     clock: ClockDep,
 ) -> OrderResponse:
     result = confirmation.confirm_with_retry(session, user_id=user.id, raw_token=token, now=clock())
+    return service.order_response(session, result.order)
+
+
+@quotation_confirm_router.post(
+    "/{quotation_id}/confirm",
+    response_model=OrderResponse,
+    summary="Confirm the order of one's own quotation from the web (same transaction as the emailed link)",
+)
+def confirm_quotation_order(
+    quotation_id: uuid.UUID,
+    user: Annotated[User, Depends(require_user)],
+    session: SessionDep,
+    clock: ClockDep,
+) -> OrderResponse:
+    result = confirmation.confirm_quotation_with_retry(
+        session, user_id=user.id, quotation_id=quotation_id, now=clock()
+    )
     return service.order_response(session, result.order)
 
 

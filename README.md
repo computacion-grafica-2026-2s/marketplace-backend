@@ -875,6 +875,7 @@ only here, never at quotation time.
 |---|---|---|
 | `GET /confirmations/{token}` | token only, no login | Read-only preview: `{quotation, can_confirm, reason}`. Never changes state and never marks the token used. |
 | `POST /confirmations/{token}` | logged-in owner of the quotation, and the token | The confirmation transaction. 200 with the order, also on a repeat (same order). |
+| `POST /quotations/{id}/confirm` | logged-in owner, no token | The same transaction from the quotation page. A foreign or unknown id is 404; the errors are those of the token flow (409, 410). It revokes the live token, so the emailed link afterwards returns the same order. Shares the confirmation rate limit. `GET /quotations/{id}` and the list return `can_confirm` (SENT, not expired, no order). |
 | `GET /orders`, `GET /orders/{id}` | own orders | `page`, `page_size`, newest first. A foreign or unknown id is 404. |
 | `PATCH /admin/orders/{id}/status` | admin | Body `{"status": "IN_PRODUCTION" \| "COMPLETED" \| "CANCELLED"}`. |
 
