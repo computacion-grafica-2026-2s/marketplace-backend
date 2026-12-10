@@ -141,6 +141,8 @@ class QuotationEmailInput:
     customer_name: str | None = None
     # Web 3D viewer page (requires login). Empty: the browser alternative is left out of the email.
     viewer_url: str = ""
+    # Absolute URL of the logo PNG served by the frontend (``logo_link``). Empty: the header shows the name.
+    logo_url: str = ""
 
 
 # --------------------------------------------------------------------------------------- formatting
@@ -149,6 +151,11 @@ class QuotationEmailInput:
 def clean_line(value: str) -> str:
     """One line of printable text: control characters (CR, LF, tabs, NUL...) become spaces."""
     return " ".join("".join(ch if ch.isprintable() else " " for ch in value).split())
+
+
+def logo_link(app_base_url: str) -> str:
+    """Absolute URL of the email logo, a static file of the frontend (``public/brand/logo-email.png``)."""
+    return f"{app_base_url.rstrip('/')}/brand/logo-email.png"
 
 
 def short_id(identifier: str) -> str:
@@ -304,6 +311,7 @@ def render_quotation_email(data: QuotationEmailInput) -> RenderedEmail:
     context: dict[str, Any] = {
         "brand": BRAND_NAME,
         "tagline": BRAND_TAGLINE,
+        "logo_url": data.logo_url,
         "greeting": greeting(data.customer_name),
         "short_id": short_id(data.quotation_id),
         "product_name": clean_line(data.product_name),
@@ -344,6 +352,7 @@ class OrderEmailInput:
     customer_name: str | None = None
     total_price: Decimal | None = None
     currency: str | None = None
+    logo_url: str = ""
 
 
 def render_order_confirmation_email(data: OrderEmailInput) -> RenderedEmail:
@@ -351,6 +360,7 @@ def render_order_confirmation_email(data: OrderEmailInput) -> RenderedEmail:
     context: dict[str, Any] = {
         "brand": BRAND_NAME,
         "tagline": BRAND_TAGLINE,
+        "logo_url": data.logo_url,
         "greeting": greeting(data.customer_name),
         "short_id": short_id(data.order_id),
         "order_id": data.order_id,

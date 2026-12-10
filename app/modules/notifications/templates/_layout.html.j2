@@ -15,7 +15,11 @@
       <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width: 100%; max-width: 600px; background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 8px; border-collapse: separate; overflow: hidden;">
         <tr>
           <td style="background-color: #111827; padding: 20px 28px; font-family: Arial, Helvetica, sans-serif;">
+{% if c.logo_url %}
+            <img src="{{ c.logo_url }}" alt="{{ c.brand }}" width="120" height="32" style="display: block; border: 0; outline: none; text-decoration: none; width: 120px; height: 32px; font-family: Arial, Helvetica, sans-serif; font-size: 18px; line-height: 32px; font-weight: bold; color: #ffffff;">
+{% else %}
             <div style="font-size: 18px; font-weight: bold; color: #ffffff; letter-spacing: 0.3px;">{{ c.brand }}</div>
+{% endif %}
             <div style="font-size: 12px; color: #d1d5db; padding-top: 2px;">{{ c.tagline }}</div>
           </td>
         </tr>
