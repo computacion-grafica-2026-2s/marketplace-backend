@@ -224,7 +224,9 @@ active: no S3 client is created, quotations go to the CAD worker exactly as befo
   layer contract of the modules is unchanged: `cad` (above `quotations`) holds the catalog job handler.
 
 ### Endpoint
-`POST /api/v1/products/{product_id}/model` (any authenticated user). Body `{"configuration": {...}}` (extra fields give 422).
+`POST /api/v1/products/{product_id}/model` (public, no session; limited per client IP by
+`MODEL_RATE_LIMIT_PER_MINUTE`, default 60, answering 429 `RATE_LIMITED`). Like `GET /products*` and `validate-configuration`,
+it only returns catalog data. Body `{"configuration": {...}}` (extra fields give 422).
 The configuration is validated and normalized with the same service as `validate-configuration`; an invalid one is 422
 `VALIDATION_FAILED` with `details[].field = body.configuration.<parameter>`. Response 200:
 `{"catalog_version", "glb_url", "poster_url", "expires_at", "parts": [{"name", "label"}]}` with presigned URLs (the PDF is never exposed).

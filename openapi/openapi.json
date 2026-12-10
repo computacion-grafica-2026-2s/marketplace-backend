@@ -278,12 +278,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/products/{product_id}": {
@@ -293,11 +288,6 @@
         ],
         "summary": "Get Product",
         "operationId": "get_product_api_v1_products__product_id__get",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
         "parameters": [
           {
             "name": "product_id",
@@ -341,11 +331,6 @@
         ],
         "summary": "List Product Parameters",
         "operationId": "list_product_parameters_api_v1_products__product_id__parameters_get",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
         "parameters": [
           {
             "name": "product_id",
@@ -393,11 +378,6 @@
         ],
         "summary": "Validate Configuration",
         "operationId": "validate_configuration_api_v1_products__product_id__validate_configuration_post",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
         "parameters": [
           {
             "name": "product_id",
@@ -451,11 +431,6 @@
         ],
         "summary": "Get Product Model",
         "operationId": "get_product_model_api_v1_products__product_id__model_post",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
         "parameters": [
           {
             "name": "product_id",

@@ -130,6 +130,8 @@ class Settings(BaseSettings):
     CONFIRMATION_REQUIRES_REVIEW: bool = False
     # GET and POST /confirmations/{token} share this limit per client IP (in-process, single process only).
     CONFIRMATION_RATE_LIMIT_PER_MINUTE: int = Field(default=20, gt=0)
+    # POST /products/{id}/model (public, signs URLs) per client IP per minute (in-process, one process).
+    MODEL_RATE_LIMIT_PER_MINUTE: int = Field(default=60, gt=0)
     # POST /quotations per authenticated user per hour (in-process, single process only). 0 disables it.
     QUOTATION_RATE_LIMIT_PER_HOUR: int = Field(default=10, ge=0)
     # Trusted reverse proxy (the frontend). Empty (default): the client IP is the TCP peer and

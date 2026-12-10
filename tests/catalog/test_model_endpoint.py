@@ -117,14 +117,27 @@ def test_with_the_catalog_disabled_it_is_the_same_404(
     assert response.json()["error"]["code"] == "MODEL_NOT_AVAILABLE"
 
 
-def test_it_requires_authentication(session: Session, catalog_client: TestClient, published: Model) -> None:
-    response = catalog_client.post(url(session), json={"configuration": {}})
-    assert response.status_code == 401
-    assert response.json()["error"]["code"] == "UNAUTHENTICATED"
-    bad = catalog_client.post(
-        url(session), json={"configuration": {}}, headers={"Authorization": "Bearer not-a-token"}
-    )
-    assert bad.status_code == 401
+def test_it_is_public_and_returns_only_catalog_fields(
+    session: Session, catalog_client: TestClient, published: Model
+) -> None:
+    response = catalog_client.post(
+        url(session), json={"configuration": default_configuration(session, EXTERIOR)}
+    )  # no Authorization header
+    assert response.status_code == 200, response.text
+    assert set(response.json()) == {"catalog_version", "glb_url", "poster_url", "expires_at", "parts"}
+    assert "pdf" not in response.text
+
+
+def test_it_is_limited_per_client_ip(
+    session: Session, catalog_client: TestClient, cad_settings: Settings, published: Model
+) -> None:
+    body = {"configuration": default_configuration(session, EXTERIOR)}
+    for _ in range(cad_settings.MODEL_RATE_LIMIT_PER_MINUTE):
+        assert catalog_client.post(url(session), json=body).status_code == 200
+    blocked = catalog_client.post(url(session), json=body)
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "RATE_LIMITED"
+    assert int(blocked.headers["Retry-After"]) >= 1
 
 
 @pytest.mark.parametrize(
