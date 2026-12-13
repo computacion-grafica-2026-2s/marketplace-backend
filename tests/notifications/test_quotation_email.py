@@ -110,7 +110,8 @@ def test_the_email_content_comes_from_the_snapshot(
         if getattr(quotation, key):  # stages that take time are listed
             assert label in body and label in message.html_body
     assert "Materiales" in body  # price breakdown lines of the pricing snapshot
-    assert "El PDF de la cotización va adjunto" in body
+    assert "plano técnico de tu modelo va adjunto" in body
+    assert message.attachments[0].filename == f"plano-{str(prepared.quotation_id)[:8]}.pdf"
 
 
 def test_running_the_handler_twice_sends_one_email(

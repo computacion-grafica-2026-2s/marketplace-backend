@@ -347,7 +347,7 @@ def send_quotation_email(deps: EmailDependencies, job: ClaimedJob) -> dict[str, 
         text_body=rendered.text_body,
         html_body=rendered.html_body,
         attachments=(
-            (Attachment(f"quotation-{rendering.short_id(str(quotation_id))}.pdf", pdf, "application/pdf"),)
+            (Attachment(f"plano-{rendering.short_id(str(quotation_id))}.pdf", pdf, "application/pdf"),)
             if mode == rendering.ATTACHMENT
             else ()
         ),
