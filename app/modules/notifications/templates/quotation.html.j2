@@ -76,16 +76,16 @@
   <tr>
     <td style="padding: 4px 0 4px 12px; font-size: 14px; color: #374151;">
 {% if c.delivery_mode == "ATTACHMENT" %}
-      El PDF de la cotización va adjunto a este correo.
+      El <strong>plano técnico</strong> de tu modelo va adjunto en PDF: vistas acotadas, lista de piezas y despiece con las medidas de cada pieza. Se abre en cualquier visor de PDF, también en el celular.
 {% else %}
-      El PDF de la cotización es demasiado grande para adjuntarlo. <a href="{{ c.download_url }}" style="color: #111827; font-weight: bold;">Descargar el PDF</a> (el enlace funciona hasta el {{ c.download_expires_text }}).
+      El PDF con el plano técnico de tu modelo es demasiado grande para adjuntarlo. <a href="{{ c.download_url }}" style="color: #111827; font-weight: bold;">Descargar el PDF</a> (el enlace funciona hasta el {{ c.download_expires_text }}).
 {% endif %}
     </td>
   </tr>
 </table>
 <h2 style="{{ h2 }}">Cómo ver el modelo 3D</h2>
 <ol style="margin: 0; padding-left: 20px; font-size: 14px; color: #374151;">
-  <li style="padding-bottom: 4px;">Abre el PDF con <strong>Adobe Acrobat Reader</strong> en un computador. No funciona en el navegador ni en el celular: allí solo verás una imagen.</li>
+  <li style="padding-bottom: 4px;">El modelo 3D está en la <strong>última hoja</strong> del PDF. Ábrelo con <strong>Adobe Acrobat Reader</strong> en un computador: en el navegador o en el celular esa hoja solo muestra una imagen.</li>
   <li style="padding-bottom: 4px;">Si aparece una barra amarilla, pulsa <strong>Opciones</strong> y luego <strong>Confiar en este documento una vez</strong> (o <strong>siempre</strong>).</li>
 {% if c.viewer_url %}
   <li>¿No tienes Acrobat? Mira el modelo en el navegador con el botón de abajo.</li>

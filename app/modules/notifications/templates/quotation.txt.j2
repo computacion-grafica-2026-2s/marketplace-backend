@@ -39,14 +39,14 @@ Fecha estimada de entrega: estimación no disponible
 {{ c.disclaimer }}
 
 {% if c.delivery_mode == "ATTACHMENT" -%}
-El PDF de la cotización va adjunto a este correo.
+El plano técnico de tu modelo va adjunto en PDF: vistas acotadas, lista de piezas y despiece con las medidas de cada pieza. Se abre en cualquier visor de PDF, también en el celular.
 {%- else -%}
-El PDF de la cotización es demasiado grande para adjuntarlo. Descárgalo aquí (el enlace funciona hasta el {{ c.download_expires_text }}):
+El PDF con el plano técnico de tu modelo es demasiado grande para adjuntarlo. Descárgalo aquí (el enlace funciona hasta el {{ c.download_expires_text }}):
 {{ c.download_url }}
 {%- endif %}
 
 CÓMO VER EL MODELO 3D
-1. Abre el PDF con Adobe Acrobat Reader en un computador. No funciona en el navegador ni en el celular: allí solo verás una imagen.
+1. El modelo 3D está en la última hoja del PDF. Ábrelo con Adobe Acrobat Reader en un computador: en el navegador o en el celular esa hoja solo muestra una imagen.
 2. Si aparece una barra amarilla, pulsa "Opciones" y luego "Confiar en este documento una vez" (o "siempre").
 {% if c.viewer_url -%}
 3. ¿No tienes Acrobat? Ver el modelo en el navegador (requiere iniciar sesión con tu cuenta): {{ c.viewer_url }}
