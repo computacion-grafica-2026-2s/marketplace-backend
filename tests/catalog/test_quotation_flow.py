@@ -16,6 +16,12 @@ from sqlalchemy.orm.session import SessionTransaction
 from app.core.config import Settings
 from app.infrastructure.catalog.errors import CatalogUnavailableError
 from app.infrastructure.catalog.fake import FakeCatalogStore
+from app.infrastructure.catalog.ondemand import (
+    FakeOnDemandClient,
+    OnDemandModel,
+    OnDemandPart,
+    OnDemandUnavailableError,
+)
 from app.infrastructure.catalog.service import CatalogService
 from app.infrastructure.job_queue.models import Job
 from app.infrastructure.job_queue.policy import (
@@ -525,3 +531,194 @@ def test_a_commit_that_raises_after_applying_keeps_the_copy_and_the_rerun_is_a_n
     assert reload_job(session, job.id).status == "SUCCEEDED"
     assert [p.name for p in stored_files(pdf_dir)] == [ref]
     assert len(jobs_of(session, quotation_id, SEND_QUOTATION_EMAIL)) == 1
+
+
+# ----  on-demand PDF fallback for free interior/exterior measures (Part 4)
+
+INTERIOR = "INTERIOR_DESK_3D"
+ONDEMAND_GROUP = "muebles_interior"
+ONDEMAND_KEY = "sin-roble-l175-a90"
+ONDEMAND_PDF_PATH = f"catalog/ondemand/{ONDEMAND_GROUP}/{ONDEMAND_KEY}.pdf"
+
+
+def free_interior_configuration(session: Session) -> dict[str, Any]:
+    """A valid interior configuration with free measurements that is not a pre-generated combination."""
+    return {**default_configuration(session, INTERIOR), "largo": "175", "ancho": "90"}
+
+
+def interior_model(pdf: bytes) -> OnDemandModel:
+    """The on-demand answer the cad-worker returns: GLB path plus the PDF reference it cached in S3."""
+    return OnDemandModel(
+        group=ONDEMAND_GROUP,
+        key=ONDEMAND_KEY,
+        glb_path=f"catalog/ondemand/{ONDEMAND_GROUP}/{ONDEMAND_KEY}.glb",
+        cached=False,
+        parts=(OnDemandPart(name="Tablero_Escritorio", label="Tablero del escritorio"),),
+        pdf_path=ONDEMAND_PDF_PATH,
+        pdf_size_bytes=len(pdf),
+        pdf_sha256=sha256(pdf),
+    )
+
+
+def calculate_free(
+    session: Session, settings: Settings, clock: FakeClock, worker: QuotationWorker
+) -> uuid.UUID:
+    """Calculate a quotation for a free interior measure (largo/ancho not in the manifest)."""
+    quotation = new_quotation(
+        session, settings, clock, code=INTERIOR, configuration=free_interior_configuration(session)
+    )
+    assert worker.run_once() is True  # CALCULATE_QUOTATION
+    return quotation.id
+
+
+def ondemand_worker(
+    factory: SessionFactory,
+    settings: Settings,
+    clock: FakeClock,
+    catalog: CatalogService,
+    ondemand: FakeOnDemandClient,
+) -> QuotationWorker:
+    """A worker with the catalog on AND an on-demand client wired (CAD_ONDEMAND_ENABLED equivalent)."""
+    return QuotationWorker(
+        factory,
+        settings,
+        worker_id="backend-worker",
+        clock=clock,
+        jitter=lambda: 0.0,
+        catalog=catalog,
+        ondemand=ondemand,
+    )
+
+
+def test_a_free_measure_not_in_the_manifest_builds_the_pdf_on_demand_and_reaches_email(
+    session: Session,
+    cad_settings: Settings,
+    clock: FakeClock,
+    store: FakeCatalogStore,
+    catalog: CatalogService,
+    factory: SessionFactory,
+    pdf_dir: Path,
+) -> None:
+    # The manifest has the template (exterior-study) but no interior free-measure combination.
+    publish(store, [exterior_model(session)])
+    pdf = pdf_bytes("ondemand")
+    store.put(ONDEMAND_PDF_PATH, pdf)  # the cad-worker cached the on-demand PDF in the same bucket
+    ondemand = FakeOnDemandClient()
+    ondemand.set(
+        "interior-study",
+        {"largo": "175", "ancho": "90", "cajon": "sin", "acabado": "roble"},
+        interior_model(pdf),
+    )
+    worker = ondemand_worker(factory, cad_settings, clock, catalog, ondemand)
+    quotation_id = calculate_free(session, cad_settings, clock, worker)
+
+    # The slow on-demand HTTP build ran during calculation; the job is a BACKEND catalog job built from it.
+    assert ondemand.calls == [
+        ("interior-study", {"largo": "175", "ancho": "90", "cajon": "sin", "acabado": "roble"})
+    ]
+    assert reload_quotation(session, quotation_id).status == "GENERATING_CAD"
+    (job,) = jobs_of(session, quotation_id, GENERATE_CAD_PDF)
+    assert job.worker_type == WORKER_BACKEND
+    assert job.payload["source"] == "catalog"
+    assert job.payload["catalog"]["version"] == "ondemand"
+    assert job.payload["catalog"]["pdf"] == {
+        "path": ONDEMAND_PDF_PATH,
+        "size_bytes": len(pdf),
+        "sha256": sha256(pdf),
+    }
+
+    # resolve_catalog_pdf fetches the on-demand PDF from the bucket and reaches SENDING_EMAIL.
+    assert worker.run_once() is True
+    assert reload_quotation(session, quotation_id).status == "SENDING_EMAIL"
+    assert reload_job(session, job.id).status == "SUCCEEDED"
+    (email_job,) = jobs_of(session, quotation_id, SEND_QUOTATION_EMAIL)
+    ref = email_job.payload["temp_pdf_ref"]
+    assert (pdf_dir / ref).read_bytes() == pdf
+    assert email_job.payload["pdf_sha256"] == sha256(pdf)
+
+
+def test_with_on_demand_disabled_a_free_measure_still_fails_with_model_not_found(
+    session: Session,
+    cad_settings: Settings,
+    clock: FakeClock,
+    store: FakeCatalogStore,
+    catalog_worker: QuotationWorker,
+    pdf_dir: Path,
+) -> None:
+    """``catalog_worker`` has no on-demand client: the free size is still a plain MODEL_NOT_FOUND."""
+    publish(store, [exterior_model(session)])
+    quotation_id = calculate_free(session, cad_settings, clock, catalog_worker)
+
+    quotation = reload_quotation(session, quotation_id)
+    assert (quotation.status, quotation.failure_reason) == ("FAILED", "MODEL_NOT_FOUND")
+    assert jobs_of(session, quotation_id, GENERATE_CAD_PDF) == []  # nothing for any worker
+    assert stored_files(pdf_dir) == []
+
+
+def test_a_not_available_on_demand_result_fails_with_model_not_found(
+    session: Session,
+    cad_settings: Settings,
+    clock: FakeClock,
+    store: FakeCatalogStore,
+    catalog: CatalogService,
+    factory: SessionFactory,
+) -> None:
+    publish(store, [exterior_model(session)])
+    ondemand = FakeOnDemandClient()  # unseeded -> OnDemandModelNotAvailableError for the free measure
+    worker = ondemand_worker(factory, cad_settings, clock, catalog, ondemand)
+    quotation_id = calculate_free(session, cad_settings, clock, worker)
+
+    quotation = reload_quotation(session, quotation_id)
+    assert (quotation.status, quotation.failure_reason) == ("FAILED", "MODEL_NOT_FOUND")
+    (calculation_job,) = jobs_of(session, quotation_id, "CALCULATE_QUOTATION")
+    assert calculation_job.status == "FAILED" and calculation_job.attempts == 1  # not retried
+    assert jobs_of(session, quotation_id, GENERATE_CAD_PDF) == []
+
+
+def test_a_transient_on_demand_failure_is_retried_not_a_permanent_quotation_failure(
+    session: Session,
+    cad_settings: Settings,
+    clock: FakeClock,
+    store: FakeCatalogStore,
+    catalog: CatalogService,
+    factory: SessionFactory,
+) -> None:
+    publish(store, [exterior_model(session)])
+    pdf = pdf_bytes("ondemand")
+    store.put(ONDEMAND_PDF_PATH, pdf)
+    params = {"largo": "175", "ancho": "90", "cajon": "sin", "acabado": "roble"}
+    ondemand = FakeOnDemandClient()
+    ondemand.set("interior-study", params, OnDemandUnavailableError("down"))  # the build is unreachable
+    worker = ondemand_worker(factory, cad_settings, clock, catalog, ondemand)
+    quotation_id = calculate_free(session, cad_settings, clock, worker)
+
+    (calculation_job,) = jobs_of(session, quotation_id, "CALCULATE_QUOTATION")
+    assert (calculation_job.status, calculation_job.attempts) == ("PENDING", 1)  # retried, not DEAD
+    assert reload_quotation(session, quotation_id).status == "CALCULATING"  # not FAILED
+
+    ondemand.set("interior-study", params, interior_model(pdf))  # the service recovers
+    clock.advance(minutes=30)
+    assert worker.run_once() is True
+    assert reload_quotation(session, quotation_id).status == "GENERATING_CAD"
+    (job,) = jobs_of(session, quotation_id, GENERATE_CAD_PDF)
+    assert job.worker_type == WORKER_BACKEND and job.payload["catalog"]["version"] == "ondemand"
+
+
+def test_the_music_box_is_never_built_on_demand(
+    session: Session,
+    cad_settings: Settings,
+    clock: FakeClock,
+    store: FakeCatalogStore,
+    catalog: CatalogService,
+    factory: SessionFactory,
+) -> None:
+    """A music-box combination missing from the manifest fails with MODEL_NOT_FOUND, never on-demand."""
+    publish(store, [Model("music-box", {"unrelated": "x"})])  # the template has models, not this combination
+    ondemand = FakeOnDemandClient(default=interior_model(pdf_bytes("should-not-be-used")))
+    worker = ondemand_worker(factory, cad_settings, clock, catalog, ondemand)
+    quotation_id = calculate(session, cad_settings, clock, worker, code="MUSIC_BOX_3D")
+
+    quotation = reload_quotation(session, quotation_id)
+    assert (quotation.status, quotation.failure_reason) == ("FAILED", "MODEL_NOT_FOUND")
+    assert ondemand.calls == []  # the music box template is not on the on-demand allowlist
+    assert jobs_of(session, quotation_id, GENERATE_CAD_PDF) == []

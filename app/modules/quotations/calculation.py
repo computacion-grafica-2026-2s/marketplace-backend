@@ -31,6 +31,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -41,6 +42,11 @@ from sqlalchemy.orm import Session
 from app.core.config import WEEKDAY_CODES
 from app.infrastructure.catalog.errors import CatalogError
 from app.infrastructure.catalog.manifest import Manifest, ModelEntry
+from app.infrastructure.catalog.ondemand import (
+    OnDemandModel,
+    OnDemandModelNotAvailableError,
+    OnDemandUnavailableError,
+)
 from app.infrastructure.job_queue import queue as job_queue
 from app.infrastructure.job_queue.policy import GENERATE_CAD_PDF, WORKER_BACKEND, WORKER_CAD
 from app.infrastructure.job_queue.queue import ClaimedJob, NonRetryableJobError
@@ -83,6 +89,10 @@ QUANTITY_STEP = Decimal("0.0001")
 CAD_OUTPUT_FORMAT = "PDF"
 # Marks the payload of a GENERATE_CAD_PDF job that the backend resolves from the 3D catalog.
 SOURCE_CATALOG = "catalog"
+# An on-demand PDF has no manifest version (it is built to a free size, not part of a published catalog). The
+# catalog job carries this stable sentinel in `catalog.version`; resolve_catalog_pdf only reads the pdf
+# path/size/sha256 to fetch_verified/copy from the SAME S3 bucket, so the version value is informational.
+ONDEMAND_CATALOG_VERSION = "ondemand"
 
 # failure_reason codes (safe, stable)
 REASON_INVALID_FORMULA = "INVALID_FORMULA"
@@ -150,14 +160,66 @@ def calculate_quotation(ctx: WorkflowContext, job: ClaimedJob) -> dict[str, Any]
         # Credentials refused, wrong bucket or endpoint, malformed manifest: a retry cannot fix it.
         _fail_quotation(ctx, job, quotation_id, exc.code)
         raise NonRetryableJobError(exc.code) from exc
+    # The slow on-demand HTTP build runs HERE, before the REPEATABLE READ transaction, for the same reason
+    # the manifest is read here: the cad-worker call must never happen while the quotation row is locked. A
+    # transient OnDemandUnavailableError propagates and the job is retried with backoff (the quotation is not
+    # failed); a not-available result becomes the MODEL_NOT_FOUND data error below. The resolved model (or
+    # None) is passed into the transaction exactly like the manifest.
+    try:
+        ondemand_model = _resolve_ondemand(ctx, quotation_id, manifest)
+    except OnDemandModelNotAvailableError:
+        _fail_quotation(ctx, job, quotation_id, REASON_MODEL_NOT_FOUND)
+        raise NonRetryableJobError(f"{REASON_MODEL_NOT_FOUND}: on-demand model not available") from None
+    except OnDemandUnavailableError as exc:
+        # Transient on-demand outage: let it propagate so the job is retried with backoff, never a permanent
+        # quotation failure. No provider text leaks (the exception message is a fixed code).
+        logger.warning(
+            "on-demand build failed, job will be retried",
+            extra={"quotation_id": str(quotation_id), "error_class": type(exc).__name__},
+        )
+        raise
     try:
         with ctx.factory() as session, session.begin():
             session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-            return _calculate_and_write(ctx, session, quotation_id, run, manifest)
+            return _calculate_and_write(ctx, session, quotation_id, run, manifest, ondemand_model)
     except _DATA_ERRORS + (CalculationDataError,) as exc:
         reason, detail = _reason_for(exc)
         _fail_quotation(ctx, job, quotation_id, reason)
         raise NonRetryableJobError(f"{reason}: {detail}") from exc
+
+
+def _resolve_ondemand(
+    ctx: WorkflowContext, quotation_id: uuid.UUID, manifest: Manifest | None
+) -> OnDemandModel | None:
+    """Build the PDF on demand when the combination is missing, BEFORE the row-locking transaction.
+
+    Returns ``None`` (no on-demand build) unless every condition holds: the catalog is on (``manifest`` is
+    not ``None``), an on-demand client is wired (``CAD_ONDEMAND_ENABLED``), the product's template can be
+    built on demand (``interior-study`` / ``exterior-study``, never the music box) and the manifest has no
+    exact match for the configuration. Otherwise the standard ``_catalog_model`` decision stands (manifest
+    hit, CAD worker flow, or ``MODEL_NOT_FOUND``).
+
+    The quotation row is only read, never locked, so this does its slow HTTP work outside the transaction.
+    Raises ``OnDemandModelNotAvailableError`` / ``OnDemandUnavailableError`` for the caller to map.
+    """
+    if ctx.ondemand is None or manifest is None:
+        return None
+    with ctx.factory() as session:
+        quotation = session.get(Quotation, quotation_id)
+        if quotation is None:
+            return None
+        loaded = configuration_service.definitions_for_existing(session, quotation.product_id)
+        if loaded is None:
+            return None
+        product, definitions = loaded
+        template_id = product.inventor_template_id
+        if not template_id or template_id not in configuration_service.ONDEMAND_TEMPLATES:
+            return None
+        normalized = configuration_domain.configuration_from_json(quotation.configuration, definitions)
+    parameters = configuration_domain.catalog_parameters(normalized)
+    if manifest.find(template_id, parameters) is not None:
+        return None  # the exact combination is pre-generated: the manifest path handles it
+    return ctx.ondemand.build(template_id, parameters)
 
 
 def _fail_quotation(ctx: WorkflowContext, job: ClaimedJob, quotation_id: uuid.UUID, reason: str) -> None:
@@ -286,7 +348,12 @@ def formula_parameters(
 
 
 def _calculate_and_write(
-    ctx: WorkflowContext, session: Session, quotation_id: uuid.UUID, run: int, manifest: Manifest | None
+    ctx: WorkflowContext,
+    session: Session,
+    quotation_id: uuid.UUID,
+    run: int,
+    manifest: Manifest | None,
+    ondemand_model: OnDemandModel | None = None,
 ) -> dict[str, Any]:
     quotation = _lock(session, quotation_id)
     if quotation is None or quotation.status != sm.CALCULATING:
@@ -350,11 +417,12 @@ def _calculate_and_write(
     cad_parts = configuration_domain.map_to_cad_parts(
         configuration_service.template_info(product), definitions, normalized
     )
-    catalog_entry = _catalog_model(
+    catalog_pdf = _catalog_model(
         manifest,
         template_id=product.inventor_template_id,
         normalized=normalized,
         required_templates=ctx.settings.CATALOG_REQUIRED_TEMPLATES,
+        ondemand_model=ondemand_model,
     )
     material_rows, price = _price(session, quotation, plan, transport, now)
 
@@ -380,24 +448,25 @@ def _calculate_and_write(
 
     cad_key = f"cad:{quotation.id}:{run}"
     cad_job_id = uuid.uuid4()
-    if catalog_entry is None:
+    if catalog_pdf is None:
         cad_worker_type = WORKER_CAD
         cad_payload = build_cad_payload(
             ctx.settings.CAD_CONTRACT_VERSION, cad_job_id, quotation.id, cad_key, cad_parts
         )
     else:
-        # The PDF comes from the 3D catalog: the job is for the backend worker, never for the CAD worker.
+        # The PDF comes from the 3D catalog (a pre-generated manifest entry or an on-demand build): the job
+        # is for the backend worker, never for the CAD worker. Both resolve through the same PDF reference.
         cad_worker_type = WORKER_BACKEND
         cad_payload = catalog_job_payload(
             ctx.settings.CAD_CONTRACT_VERSION,
             cad_job_id,
             quotation.id,
             cad_key,
-            catalog_version=catalog_entry[0],
-            key=catalog_entry[1].key,
-            path=catalog_entry[1].pdf.path,
-            size_bytes=catalog_entry[1].pdf.size_bytes,
-            sha256=catalog_entry[1].pdf.sha256,
+            catalog_version=catalog_pdf.version,
+            key=catalog_pdf.key,
+            path=catalog_pdf.path,
+            size_bytes=catalog_pdf.size_bytes,
+            sha256=catalog_pdf.sha256,
         )
     enqueued = job_queue.enqueue(
         session,
@@ -444,21 +513,57 @@ def catalog_job_payload(
     }
 
 
+@dataclass(frozen=True)
+class _CatalogPdfRef:
+    """The PDF reference the catalog job carries: the version/key plus the object (path, size, SHA-256)."""
+
+    version: str
+    key: str
+    path: str
+    size_bytes: int
+    sha256: str
+
+    @classmethod
+    def from_entry(cls, version: str, entry: ModelEntry) -> _CatalogPdfRef:
+        return cls(
+            version=version,
+            key=entry.key,
+            path=entry.pdf.path,
+            size_bytes=entry.pdf.size_bytes,
+            sha256=entry.pdf.sha256,
+        )
+
+    @classmethod
+    def from_ondemand(cls, model: OnDemandModel) -> _CatalogPdfRef:
+        return cls(
+            version=ONDEMAND_CATALOG_VERSION,
+            key=model.key,
+            path=model.pdf_path,
+            size_bytes=model.pdf_size_bytes,
+            sha256=model.pdf_sha256,
+        )
+
+
 def _catalog_model(
     manifest: Manifest | None,
     *,
     template_id: str | None,
     normalized: configuration_domain.NormalizedConfiguration,
     required_templates: Collection[str] = (),
-) -> tuple[str, ModelEntry] | None:
-    """Catalog model (manifest version, entry) for the configuration, or ``None`` for the CAD worker flow.
+    ondemand_model: OnDemandModel | None = None,
+) -> _CatalogPdfRef | None:
+    """Catalog PDF reference for the configuration, or ``None`` for the CAD worker flow.
 
     A template in ``required_templates`` never reaches the CAD worker: without a published catalog the
     quotation fails with ``CATALOG_NOT_PUBLISHED``, and when the manifest lacks the template or the
     combination it fails with ``MODEL_NOT_FOUND``. Any other template gets ``None`` when the catalog is off or
     its manifest holds no model of it (products without models keep the CAD worker), and ``MODEL_NOT_FOUND``
-    when it has models but not this combination. The manifest was read before the transaction and is passed
-    in, so this does no I/O.
+    when it has models but not this combination.
+
+    When the exact combination is missing but it was built on demand before the transaction
+    (``ondemand_model`` is set, only for the on-demand templates), that PDF is used instead of raising
+    ``MODEL_NOT_FOUND``. The manifest and the on-demand result were both resolved before the transaction and
+    are passed in, so this does no I/O.
     """
     if not template_id:
         return None
@@ -467,12 +572,16 @@ def _catalog_model(
         raise CalculationDataError(REASON_CATALOG_NOT_PUBLISHED, "the 3D catalog has not been published")
     if manifest is None:
         return None
+    entry = manifest.find(template_id, configuration_domain.catalog_parameters(normalized))
+    if entry is not None:
+        return _CatalogPdfRef.from_entry(manifest.version, entry)
+    # Built on demand before the transaction (only for the on-demand templates, when no exact match exists):
+    # use that PDF instead of the CAD worker flow or MODEL_NOT_FOUND.
+    if ondemand_model is not None:
+        return _CatalogPdfRef.from_ondemand(ondemand_model)
     if not required and not manifest.has_template(template_id):
         return None
-    entry = manifest.find(template_id, configuration_domain.catalog_parameters(normalized))
-    if entry is None:
-        raise CalculationDataError(REASON_MODEL_NOT_FOUND, "the catalog has no model for this combination")
-    return manifest.version, entry
+    raise CalculationDataError(REASON_MODEL_NOT_FOUND, "the catalog has no model for this combination")
 
 
 def build_cad_payload(
