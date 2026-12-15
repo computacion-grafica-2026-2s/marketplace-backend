@@ -590,6 +590,25 @@ def ondemand_worker(
     )
 
 
+def catalog_worker_requiring_interior(
+    factory: SessionFactory,
+    settings: Settings,
+    clock: FakeClock,
+    catalog: CatalogService,
+) -> QuotationWorker:
+    """A worker with the catalog on but NO on-demand client, requiring the interior template.
+
+    This is the Railway shape when on-demand is off: ``interior-study`` is in
+    ``CATALOG_REQUIRED_TEMPLATES`` so it never falls back to the CAD worker. A free interior size that is
+    not a pre-generated combination therefore fails with ``MODEL_NOT_FOUND`` instead of reaching the CAD
+    worker flow.
+    """
+    required = settings.model_copy(update={"CATALOG_REQUIRED_TEMPLATES": ["interior-study"]})
+    return QuotationWorker(
+        factory, required, worker_id="backend-worker", clock=clock, jitter=lambda: 0.0, catalog=catalog
+    )
+
+
 def test_a_free_measure_not_in_the_manifest_builds_the_pdf_on_demand_and_reaches_email(
     session: Session,
     cad_settings: Settings,
@@ -642,12 +661,18 @@ def test_with_on_demand_disabled_a_free_measure_still_fails_with_model_not_found
     cad_settings: Settings,
     clock: FakeClock,
     store: FakeCatalogStore,
-    catalog_worker: QuotationWorker,
+    catalog: CatalogService,
+    factory: SessionFactory,
     pdf_dir: Path,
 ) -> None:
-    """``catalog_worker`` has no on-demand client: the free size is still a plain MODEL_NOT_FOUND."""
-    publish(store, [exterior_model(session)])
-    quotation_id = calculate_free(session, cad_settings, clock, catalog_worker)
+    """No on-demand client wired: the free size is still a plain MODEL_NOT_FOUND, never the CAD worker.
+
+    ``interior-study`` is a required template (the Railway shape with ``CAD_ONDEMAND_ENABLED`` off), so the
+    missing free combination fails instead of falling back to the CAD worker.
+    """
+    publish(store, [exterior_model(session)])  # the manifest knows exterior-study, not interior-study
+    worker = catalog_worker_requiring_interior(factory, cad_settings, clock, catalog)
+    quotation_id = calculate_free(session, cad_settings, clock, worker)
 
     quotation = reload_quotation(session, quotation_id)
     assert (quotation.status, quotation.failure_reason) == ("FAILED", "MODEL_NOT_FOUND")
