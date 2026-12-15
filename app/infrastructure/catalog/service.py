@@ -38,7 +38,8 @@ logger = logging.getLogger("app.catalog")
 @dataclass(frozen=True)
 class ModelLinks:
     glb_url: str
-    poster_url: str
+    # None for an on-demand model: it is a GLB only, with no pre-rendered poster (the viewer renders live).
+    poster_url: str | None
     expires_at: datetime
 
 
@@ -114,6 +115,16 @@ class CatalogService:
         return ModelLinks(
             glb_url=self._store.presign_get(entry.glb.path, ttl),
             poster_url=self._store.presign_get(entry.poster.path, ttl),
+            expires_at=issued + timedelta(seconds=ttl),
+        )
+
+    def presign_glb(self, glb_path: str) -> ModelLinks:
+        """Presigned GET URL of a single GLB (an on-demand model: no poster). Computed locally."""
+        issued = self._clock()
+        ttl = self._url_ttl_seconds
+        return ModelLinks(
+            glb_url=self._store.presign_get(glb_path, ttl),
+            poster_url=None,
             expires_at=issued + timedelta(seconds=ttl),
         )
 

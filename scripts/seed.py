@@ -109,17 +109,30 @@ CATALOG: list[ProductSpec] = [
         category="MUEBLE_INTERIOR",
         template_id="interior-study",
         parameters=[
+            # Free measurements (cm): the user picks the exact size and the GLB is built on demand
+            # (interior generator NUMERIC_PARAMETERS largo=(80,200,1) ancho=(40,100,1), DEFAULT_LARGO=160,
+            # DEFAULT_ANCHO=60). largo is the desk width (X), ancho the depth / fondo (Y).
+            ParamSpec(
+                "largo",
+                "Ancho del escritorio",
+                "NUMBER",
+                "Largo",
+                default_value=160,
+                min_value=_d("80"),
+                max_value=_d("200"),
+                step_value=_d("1"),
+                unit="cm",
+            ),
             ParamSpec(
                 "ancho",
-                "Ancho del escritorio",
-                "ENUM",
+                "Fondo del escritorio",
+                "NUMBER",
                 "Ancho",
-                default_value="140",
-                options=[
-                    {"value": "120", "label": "120 cm"},
-                    {"value": "140", "label": "140 cm"},
-                    {"value": "160", "label": "160 cm"},
-                ],
+                default_value=60,
+                min_value=_d("40"),
+                max_value=_d("100"),
+                step_value=_d("1"),
+                unit="cm",
             ),
             ParamSpec(
                 "cajon",
@@ -206,6 +219,34 @@ CATALOG: list[ProductSpec] = [
                     {"value": "madera", "label": "Madera"},
                     {"value": "acero", "label": "Acero"},
                 ],
+            ),
+            # Free measurements (cm): the user picks the exact size and the GLB is built on demand
+            # (exterior generator NUMERIC_PARAMETERS largo=(120,300,1) ancho=(90,200,1)). They are optional:
+            # without them the size is derived from capacidad. largo is the table length (X), ancho the
+            # width (Y).
+            ParamSpec(
+                "largo",
+                "Largo de la mesa",
+                "NUMBER",
+                "Largo",
+                default_value=200,
+                min_value=_d("120"),
+                max_value=_d("300"),
+                step_value=_d("1"),
+                unit="cm",
+                is_required=False,
+            ),
+            ParamSpec(
+                "ancho",
+                "Ancho de la mesa",
+                "NUMBER",
+                "Ancho",
+                default_value=120,
+                min_value=_d("90"),
+                max_value=_d("200"),
+                step_value=_d("1"),
+                unit="cm",
+                is_required=False,
             ),
         ],
     ),
@@ -821,8 +862,9 @@ _procedure(
     ],
 )
 
-# ---- Escritorio de estudio con silla. ``_WIDTH_M`` is the desk width in metres (120, 140 or 160 cm).
-_WIDTH_M = "(1.2 * p.ancho_120 + 1.4 * p.ancho_140 + 1.6 * p.ancho_160)"
+# ---- Escritorio de estudio con silla. ``largo`` is the desk width in cm (NUMBER, 80..200, free measure);
+# ``_WIDTH_M`` is that width in metres.
+_WIDTH_M = "(p.largo / 100)"
 _DESK = "INTERIOR_DESK_3D"
 _procedure(
     _DESK,
@@ -845,7 +887,7 @@ _procedure(
             _d("0.5"),
             materials=(("SOLID_WOOD", "0.8"),),
             sequence_hint=12,
-            condition_expr="p.ancho_160",
+            condition_expr="p.largo >= 160",  # a wide desk (>= 160 cm) gets a central reinforcement
         ),
         OperationSpec(
             _DESK,

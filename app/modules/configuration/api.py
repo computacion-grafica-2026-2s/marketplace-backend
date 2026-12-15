@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.database import get_session
+from app.infrastructure.catalog.ondemand import OnDemandClient
 from app.infrastructure.catalog.service import CatalogService
 from app.modules.authentication.dependencies import client_ip, enforce, get_app_settings, get_rate_limiter
 from app.modules.authentication.rate_limit import RateLimiter, Rule
@@ -46,6 +47,12 @@ def get_catalog(request: Request) -> CatalogService | None:
     return catalog
 
 
+def get_ondemand(request: Request) -> OnDemandClient | None:
+    """The on-demand build client of the app, or ``None`` when CAD_ONDEMAND_ENABLED is false."""
+    ondemand: OnDemandClient | None = getattr(request.app.state, "ondemand", None)
+    return ondemand
+
+
 @router.post("/{product_id}/validate-configuration", response_model=ConfigurationValidationResponse)
 def validate_configuration(
     product_id: uuid.UUID,
@@ -74,8 +81,11 @@ def get_product_model(
     body: ConfigurationRequest,
     session: Annotated[Session, Depends(get_session)],
     catalog: Annotated[CatalogService | None, Depends(get_catalog)],
+    ondemand: Annotated[OnDemandClient | None, Depends(get_ondemand)],
 ) -> ProductModelResponse:
-    entry, links, version = service.model_for_configuration(session, catalog, product_id, body.configuration)
+    entry, links, version = service.model_for_configuration(
+        session, catalog, product_id, body.configuration, ondemand
+    )
     return ProductModelResponse(
         catalog_version=version,
         glb_url=links.glb_url,

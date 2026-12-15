@@ -274,30 +274,40 @@ def test_parameters_for_the_interior_desk(client: TestClient, auth: dict[str, st
     response = client.get(f"{PRODUCTS}/{pid}/parameters", headers=auth)
     assert response.status_code == 200
     params = response.json()
-    assert [p["name"] for p in params] == ["ancho", "cajon", "acabado"]
+    # largo/ancho are now free measurements (NUMBER, cm) for the on-demand build; cajon/acabado stay ENUM.
+    assert [p["name"] for p in params] == ["largo", "ancho", "cajon", "acabado"]
     assert [p["display_order"] for p in params] == sorted(p["display_order"] for p in params)
     assert params[0] == {
-        "name": "ancho",
+        "name": "largo",
         "display_name": "Ancho del escritorio",
-        "data_type": "ENUM",
-        "default_value": "140",
-        "min_value": None,
-        "max_value": None,
-        "step_value": None,
-        "unit": None,
-        "options": [
-            {"value": "120", "label": "120 cm"},
-            {"value": "140", "label": "140 cm"},
-            {"value": "160", "label": "160 cm"},
-        ],
+        "data_type": "NUMBER",
+        "default_value": "160",
+        "min_value": "80",
+        "max_value": "200",
+        "step_value": "1",
+        "unit": "cm",
+        "options": None,
         "is_required": True,
         "display_order": 10,
     }
-    assert params[1]["options"] == [
+    assert params[1] == {
+        "name": "ancho",
+        "display_name": "Fondo del escritorio",
+        "data_type": "NUMBER",
+        "default_value": "60",
+        "min_value": "40",
+        "max_value": "100",
+        "step_value": "1",
+        "unit": "cm",
+        "options": None,
+        "is_required": True,
+        "display_order": 20,
+    }
+    assert params[2]["options"] == [
         {"value": "sin", "label": "Sin cajón"},
         {"value": "con", "label": "Con cajón"},
     ]
-    assert [o["label"] for o in params[2]["options"]] == ["Roble", "Nogal", "Blanco"]
+    assert [o["label"] for o in params[3]["options"]] == ["Roble", "Nogal", "Blanco"]
     assert "inventor_parameter_name" not in params[0]
 
 
@@ -332,11 +342,13 @@ def test_validate_valid_configuration_and_defaults(
     client: TestClient, auth: dict[str, str], db: Session
 ) -> None:
     pid = product_id(db, "INTERIOR_DESK_3D")
-    response = validate(client, auth, pid, {"ancho": "160", "cajon": "con", "acabado": "nogal"})
+    response = validate(
+        client, auth, pid, {"largo": "175", "ancho": "90", "cajon": "con", "acabado": "nogal"}
+    )
     assert response.status_code == 200
     assert response.json() == {
         "valid": True,
-        "normalized_configuration": {"ancho": "160", "cajon": "con", "acabado": "nogal"},
+        "normalized_configuration": {"acabado": "nogal", "ancho": "90", "cajon": "con", "largo": "175"},
         "errors": [],
     }
 
@@ -354,13 +366,15 @@ def test_validate_reports_errors_per_parameter_with_http_200(
     client: TestClient, auth: dict[str, str], db: Session
 ) -> None:
     pid = product_id(db, "INTERIOR_DESK_3D")
-    response = validate(client, auth, pid, {"ancho": "150", "cajon": "si", "acabado": "pino", "nope": 1})
+    response = validate(
+        client, auth, pid, {"largo": 55, "ancho": 90, "cajon": "si", "acabado": "pino", "nope": 1}
+    )
     assert response.status_code == 200
     body = response.json()
     assert body["valid"] is False
     assert body["normalized_configuration"] is None
     assert {(e["parameter"], e["code"]) for e in body["errors"]} == {
-        ("ancho", "INVALID_OPTION"),
+        ("largo", "OUT_OF_RANGE"),  # 55 cm is below the 80 cm minimum
         ("cajon", "INVALID_OPTION"),
         ("acabado", "INVALID_OPTION"),
         ("nope", "UNKNOWN_PARAMETER"),
@@ -368,6 +382,7 @@ def test_validate_reports_errors_per_parameter_with_http_200(
     assert all(e["message"] for e in body["errors"])
     missing = validate(client, auth, pid, {}).json()
     assert {(e["parameter"], e["code"]) for e in missing["errors"]} == {
+        ("largo", "REQUIRED"),
         ("ancho", "REQUIRED"),
         ("cajon", "REQUIRED"),
         ("acabado", "REQUIRED"),
@@ -387,7 +402,7 @@ def test_validate_request_body_shape(client: TestClient, auth: dict[str, str], d
 def test_validate_persists_nothing(client: TestClient, auth: dict[str, str], db: Session) -> None:
     before = db.scalars(select(ProductParameter.id)).all()
     pid = product_id(db, "INTERIOR_DESK_3D")
-    validate(client, auth, pid, {"ancho": "120", "cajon": "sin", "acabado": "roble"})
+    validate(client, auth, pid, {"largo": "120", "ancho": "60", "cajon": "sin", "acabado": "roble"})
     assert db.scalars(select(ProductParameter.id)).all() == before
 
 
@@ -430,7 +445,7 @@ def test_seeded_products_map_to_a_valid_cad_job(db: Session, code: str) -> None:
     assert result.valid, result.errors
     parts = domain.map_to_cad_parts(service.template_info(product), definitions, result.normalized)
     assert schema_errors(cad_job(parts)) == []
-    assert 2 <= len(parts["parameters"]) <= 4
+    assert 2 <= len(parts["parameters"]) <= 6
     # Variants share one of the four Inventor templates (the CAD worker allowlist).
     assert parts["product"]["template_id"] in {
         "interior-study",

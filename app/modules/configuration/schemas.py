@@ -37,6 +37,8 @@ class ProductModelResponse(BaseModel):
     # client can detect a different (newer) version by comparing this value.
     catalog_version: str
     glb_url: str
-    poster_url: str
+    # None for an on-demand model (a free-measurement build): it is a GLB only, with no pre-rendered poster.
+    # A pre-generated catalog combination always carries one.
+    poster_url: str | None
     expires_at: datetime
     parts: list[ModelPartResponse]

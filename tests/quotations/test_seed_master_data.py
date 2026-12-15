@@ -159,7 +159,7 @@ def test_sample_master_data_content(empty_db: URL, settings: Settings) -> None:
             "Corte y fresado (grande)": "p.tamano_grande",
             "Grabado láser (diseño sencillo)": "not (p.diseno_llamas or p.diseno_mandala)",
             "Grabado láser (diseño detallado)": "p.diseno_llamas or p.diseno_mandala",
-            "Refuerzo central del tablero": "p.ancho_160",
+            "Refuerzo central del tablero": "p.largo >= 160",
             "Fabricación de la cajonera": "p.cajon_con",
             "Instalación del cajón y el tirador": "p.cajon_con",
         }
@@ -290,12 +290,22 @@ def test_seed_data_passes_the_validator_and_plans_for_every_sellable_product(
     with Session(engine) as session:
         seed.run(session, settings)
         cases: tuple[tuple[str, dict[str, Decimal | bool], Decimal], ...] = (
-            # cut 1 + surface 1 + assembly 1 + packaging 1 + transport 3 (the chair is made in parallel)
-            ("INTERIOR_DESK_3D", option_flags(session, "INTERIOR_DESK_3D"), D("7")),
-            # + reinforcement 0.5 for 160 cm and drawer installation 0.5 (the drawer unit is made in parallel)
+            # 140 cm desk (< 160 so no reinforcement): cut 1 + surface 1 + assembly 1 + packaging 1
+            # + transport 3 (the chair is made in parallel)
             (
                 "INTERIOR_DESK_3D",
-                option_flags(session, "INTERIOR_DESK_3D", ancho="160", cajon="con", acabado="nogal"),
+                {**option_flags(session, "INTERIOR_DESK_3D"), "largo": D("140"), "ancho": D("60")},
+                D("7"),
+            ),
+            # 160 cm desk with a drawer: + reinforcement 0.5 (largo >= 160) and drawer installation 0.5
+            # (the drawer unit is made in parallel)
+            (
+                "INTERIOR_DESK_3D",
+                {
+                    **option_flags(session, "INTERIOR_DESK_3D", cajon="con", acabado="nogal"),
+                    "largo": D("160"),
+                    "ancho": D("60"),
+                },
                 D("8"),
             ),
             # max(cut 2 + treatment 2, umbrella 2) + assembly 2 + packaging 1 + transport 3
@@ -349,13 +359,16 @@ def test_a_configuration_that_needs_more_material_than_in_stock_adds_procurement
             update(Material).where(Material.code == "WOOD_BOARD").values(on_hand_quantity=D("1.1"))
         )
         totals = {}
-        for name, options in (
-            ("small", {"ancho": "120", "cajon": "sin"}),  # 0.72 + 0.3 = 1.02 m2 fits the 1.1 m2 in stock
-            ("large", {"ancho": "160", "cajon": "con"}),  # 0.96 + 0.9 + 0.3 = 2.16 m2 does not
+        for name, largo, cajon in (
+            ("small", D("120"), "sin"),  # width 1.2 m: 0.72 + 0.3 = 1.02 m2 fits the 1.1 m2 in stock
+            ("large", D("160"), "con"),  # width 1.6 m: 0.96 + 0.9 + 0.3 = 2.16 m2 does not
         ):
-            plan, _ = plan_for(
-                session, "INTERIOR_DESK_3D", option_flags(session, "INTERIOR_DESK_3D", **options)
-            )
+            params: dict[str, Decimal | bool] = {
+                **option_flags(session, "INTERIOR_DESK_3D", cajon=cajon),
+                "largo": largo,
+                "ancho": D("60"),
+            }
+            plan, _ = plan_for(session, "INTERIOR_DESK_3D", params)
             totals[name] = plan.schedule.total_days
         assert totals == {"small": D("7"), "large": D("12")}  # 8 days of work + 4 of procurement
     engine.dispose()

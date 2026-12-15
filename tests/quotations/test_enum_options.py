@@ -35,7 +35,8 @@ D = Decimal
 # Default options of each product, as in the seed.
 EXTERIOR = {"forma": "rectangular", "capacidad": "6", "sombrilla": "abierta", "acabado": "madera"}
 BOX = {"diseno": "abanico", "tamano": "mediano"}
-DESK = {"ancho": "140", "cajon": "sin", "acabado": "roble"}
+# largo/ancho are free measurements (NUMBER, cm); cajon/acabado are ENUM. Width is the desk's `largo`.
+DESK = {"largo": "140", "ancho": "60", "cajon": "sin", "acabado": "roble"}
 
 
 class Quoter:
@@ -154,7 +155,7 @@ def test_music_box_detailed_designs_take_longer_to_engrave(
 
 
 def test_desk_price_grows_with_width_and_drawer(quoter: Quoter) -> None:
-    widths = {w: quoter.quote("INTERIOR_DESK_3D", DESK, ancho=w) for w in ("120", "140", "160")}
+    widths = {w: quoter.quote("INTERIOR_DESK_3D", DESK, largo=w) for w in ("120", "140", "160")}
     assert price(widths["120"]) < price(widths["140"]) < price(widths["160"])
     assert [days(widths[w]) for w in ("120", "140", "160")] == [D("7"), D("7"), D("7.5")]  # 160 reinforces
     without = quoter.quote("INTERIOR_DESK_3D", DESK, cajon="sin")
@@ -180,17 +181,31 @@ def test_desk_finish_changes_the_surface_material(quoter: Quoter) -> None:
 
 
 def combinations(code: str) -> list[dict[str, str]]:
+    # Only the ENUM parameters (those with options) take part in the cartesian product. The free
+    # measurements (largo/ancho, NUMBER) have no options: they stay at their default and are not
+    # combined, so a NUMBER parameter does not collapse the product to zero combinations.
+    # Every combination still carries the default of each NUMBER measurement (as the front would send
+    # it), because the engine rejects a configuration that omits a required NUMBER (e.g. the desk's
+    # largo/ancho): otherwise the quote fails the structural validation with ConfigurationInvalidError.
     spec = next(s for s in seed.CATALOG if s.code == code)
-    names = [p.name for p in spec.parameters]
-    values = [[o["value"] for o in p.options or []] for p in spec.parameters]
-    return [dict(zip(names, combo, strict=True)) for combo in itertools.product(*values)]
+    measures = {p.name: str(p.default_value) for p in spec.parameters if not p.options}
+    enums = [p for p in spec.parameters if p.options]
+    names = [p.name for p in enums]
+    values = [[o["value"] for o in p.options or []] for p in enums]
+    return [{**measures, **dict(zip(names, combo, strict=True))} for combo in itertools.product(*values)]
 
 
 @pytest.mark.parametrize(
-    ("code", "expected"), [("MUSIC_BOX_3D", 15), ("EXTERIOR_TABLE_3D", 36), ("INTERIOR_DESK_3D", 18)]
+    ("code", "expected"), [("MUSIC_BOX_3D", 15), ("EXTERIOR_TABLE_3D", 36), ("INTERIOR_DESK_3D", 6)]
 )
 def test_every_combination_can_be_quoted(quoter: Quoter, session: Session, code: str, expected: int) -> None:
-    """15, 36 and 18 combinations: each one is planned, priced and passes the structural validation."""
+    """15, 36 and 6 ENUM combinations: each one is planned, priced and passes the structural validation.
+
+    The size (largo/ancho) is now a free NUMBER measurement, so it is not part of these combinations;
+    only the ENUM options are: MUSIC_BOX diseno x tamano, EXTERIOR forma x capacidad x sombrilla x acabado,
+    INTERIOR cajon x acabado. Each combination still carries the default of every NUMBER measurement
+    (the desk's largo=160/ancho=60), as the front would send, so the engine accepts the configuration.
+    """
     combos = combinations(code)
     assert len(combos) == expected
     # The static validation of the seeded structure (V1 to V8 and the test evaluation).

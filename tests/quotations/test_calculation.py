@@ -272,11 +272,22 @@ def test_weekend_calculation_starts_on_monday(
                 "FASTENERS",
             },
         ),
-        # max(cut 1 + surface 1 + assembly 1, chair 1) + packaging 1 + transport 3 (140 cm, no drawer, oak)
+        # Default config is largo 160 cm (>= 160 adds the 0.5-day central reinforcement), ancho 60, no
+        # drawer, oak. Width in metres is p.largo / 100 = 1.6.
+        # Critical path: cut 1 + reinforcement 0.5 + surface 1 + assembly 1 + packaging 1 + transport 3
+        # = 7.5 (the chair branch of 1 day runs in parallel and is shorter).
+        # Price 229.96 = materials 114.96 + labor 100.00 + transport 15.00:
+        #   materials: WOOD_BOARD (0.6*1.6)*18 + (0.3)*18 = 17.28 + 5.40; SOLID_WOOD (3.86+1.6)*6 + 0.8*6
+        #     = 32.76 + 4.80; OAK_VENEER (0.6*1.6)*30 = 28.80; VARNISH (0.2*1.6)*6 = 1.92;
+        #     STEEL_TUBE 2.4*6.5 = 15.60; UPHOLSTERY_FABRIC 0.6*10 = 6.00; FASTENERS 24*0.1 = 2.40.
+        #   labor: FABRICATION (cut 1 + reinforcement 0.5 + surface 1 + chair 1) 3.5 days x 20 = 70.00
+        #     + ASSEMBLY 1 day x 20 = 20.00 + PACKAGING 1 day x 10 = 10.00.
+        # The extra 22.00 over the old 140 cm total (207.96) is the central reinforcement (SOLID_WOOD
+        # 4.80 + 0.5 day labor 10.00 = 14.80) plus the wider 160 cm surface (7.20 more material).
         (
             "INTERIOR_DESK_3D",
-            D("7"),
-            D("207.96"),
+            D("7.5"),
+            D("229.96"),
             {
                 "WOOD_BOARD",
                 "SOLID_WOOD",

@@ -15,9 +15,10 @@ from tests import db_utils
 def test_combination_counts_match_the_contract() -> None:
     domain = catalog_domain.catalog_domain()
     assert set(domain) == {"music-box", "exterior-study", "interior-study"}
+    # combinations counts ENUM values only; the NUMBER measurements (largo/ancho) are continuous.
     assert domain["music-box"]["combinations"] == 15
     assert domain["exterior-study"]["combinations"] == 36
-    assert domain["interior-study"]["combinations"] == 18
+    assert domain["interior-study"]["combinations"] == 6
     assert {t: d["group"] for t, d in domain.items()} == {
         "music-box": "cajas_musicales",
         "exterior-study": "muebles_exterior",
@@ -38,13 +39,30 @@ def test_parameter_values_are_the_contract_strings() -> None:
         "acabado": ["madera", "acero"],
     }
     assert domain["interior-study"]["parameters"] == {
-        "ancho": ["120", "140", "160"],
         "cajon": ["sin", "con"],
         "acabado": ["roble", "nogal", "blanco"],
     }
 
 
-def test_a_template_with_a_non_enum_parameter_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_numeric_parameters_are_emitted_with_min_max_step_and_unit() -> None:
+    """NUMBER measurements go in a 'numeric' section, matching the cad-worker domain format."""
+    domain = catalog_domain.catalog_domain()
+    assert domain["music-box"]["numeric"] == {}
+    assert domain["interior-study"]["numeric"] == {
+        "largo": {"min": 80, "max": 200, "step": 1, "unit": "cm"},
+        "ancho": {"min": 40, "max": 100, "step": 1, "unit": "cm"},
+    }
+    assert domain["exterior-study"]["numeric"] == {
+        "largo": {"min": 120, "max": 300, "step": 1, "unit": "cm"},
+        "ancho": {"min": 90, "max": 200, "step": 1, "unit": "cm"},
+    }
+    # Every template entry has exactly these keys (the shape the cad-worker check-domain compares).
+    for entry in domain.values():
+        assert set(entry) == {"group", "parameters", "numeric", "combinations"}
+
+
+def test_a_numeric_parameter_without_a_full_range_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A NUMBER/INTEGER parameter needs min, max, step and unit to describe a finite measurement domain."""
     broken = [
         spec
         if spec.template_id != "music-box"
