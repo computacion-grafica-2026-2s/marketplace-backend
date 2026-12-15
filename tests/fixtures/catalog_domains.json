@@ -1,23 +1,4 @@
 {
-  "music-box": {
-    "group": "cajas_musicales",
-    "parameters": {
-      "diseno": [
-        "abanico",
-        "floral",
-        "llamas",
-        "mandala",
-        "rombos"
-      ],
-      "tamano": [
-        "pequeno",
-        "mediano",
-        "grande"
-      ]
-    },
-    "numeric": {},
-    "combinations": 15
-  },
   "exterior-study": {
     "group": "muebles_exterior",
     "parameters": {
@@ -84,5 +65,24 @@
       }
     },
     "combinations": 6
+  },
+  "music-box": {
+    "group": "cajas_musicales",
+    "parameters": {
+      "diseno": [
+        "abanico",
+        "floral",
+        "llamas",
+        "mandala",
+        "rombos"
+      ],
+      "tamano": [
+        "pequeno",
+        "mediano",
+        "grande"
+      ]
+    },
+    "numeric": {},
+    "combinations": 15
   }
 }

@@ -92,7 +92,9 @@ def catalog_domain() -> dict[str, dict[str, object]]:
             "numeric": numeric,
             "combinations": math.prod(len(values) for values in parameters.values()),
         }
-    return result
+    # Sort the template ids so this output matches the cad-worker's `list --json` order (which sorts
+    # too). Keeping the top-level order identical lets the two committed fixtures be compared byte-for-byte.
+    return dict(sorted(result.items()))
 
 
 def main() -> int:
