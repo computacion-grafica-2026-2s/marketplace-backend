@@ -105,6 +105,19 @@ class Settings(BaseSettings):
     # virtual: bucket in the hostname (Railway documents this style).
     # path: bucket in the URL path (older buckets may need it).
     S3_ADDRESSING_STYLE: Literal["auto", "virtual", "path"] = "auto"
+    # On-demand 3D model generation (CONTRATO_CATALOGO_3D.md, free measurements). When a configuration is not
+    # a pre-generated combination the backend asks the cad-worker on-demand HTTP service to build the GLB to
+    # the exact size, caches it in S3 (catalog/ondemand/<group>/<key>.glb) and presigns it. Off by default,
+    # so without it the endpoint keeps the 404 MODEL_NOT_AVAILABLE behaviour. With it on, CAD_ONDEMAND_URL
+    # and CAD_ONDEMAND_API_KEY are required (the check names the variable, never its value). It reuses the
+    # catalog S3 bucket, so CATALOG_ENABLED (and the S3_* values) must also be on.
+    CAD_ONDEMAND_ENABLED: bool = False
+    CAD_ONDEMAND_URL: AnyHttpUrl | None = None
+    CAD_ONDEMAND_API_KEY: SecretStr | None = None
+    # Connect and read timeout of one on-demand build request, in seconds. A cache miss builds synchronously,
+    # so this is generous; a timeout surfaces as MODEL_SERVICE_UNAVAILABLE (503), never a 500.
+    CAD_ONDEMAND_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0, le=600)
+
     # Comma-separated template ids (for example music-box,exterior-study,interior-study) whose quotations must
     # use a model of the catalog: without a published catalog they fail with CATALOG_NOT_PUBLISHED and without
     # the combination with MODEL_NOT_FOUND, never with the CAD worker. Empty (default): nothing is required.
@@ -152,7 +165,13 @@ class Settings(BaseSettings):
         return _split_csv(value)
 
     @field_validator(
-        "EMAIL_HOST", "EMAIL_PORT", "EMAIL_USERNAME", "SEED_ADMIN_EMAIL", "API_PUBLIC_URL", mode="before"
+        "EMAIL_HOST",
+        "EMAIL_PORT",
+        "EMAIL_USERNAME",
+        "SEED_ADMIN_EMAIL",
+        "API_PUBLIC_URL",
+        "CAD_ONDEMAND_URL",
+        mode="before",
     )
     @classmethod
     def _empty_to_none(cls, value: object) -> object:
@@ -170,6 +189,7 @@ class Settings(BaseSettings):
         "S3_ACCESS_KEY_ID",
         "S3_SECRET_ACCESS_KEY",
         "TRUSTED_PROXY_SECRET",
+        "CAD_ONDEMAND_API_KEY",
         mode="before",
     )
     @classmethod
@@ -287,6 +307,22 @@ class Settings(BaseSettings):
         missing = [name for name, value in values if value is None]
         if missing:
             raise ValueError(f"{', '.join(missing)} must be set when CATALOG_ENABLED is true")
+        return self
+
+    @model_validator(mode="after")
+    def _ondemand_settings(self) -> "Settings":
+        """On-demand needs its URL and key, and the catalog bucket it caches into. Names only, no values."""
+        if not self.CAD_ONDEMAND_ENABLED:
+            return self
+        if not self.CATALOG_ENABLED:
+            raise ValueError("CAD_ONDEMAND_ENABLED needs CATALOG_ENABLED to be true (it caches into S3)")
+        values: tuple[tuple[str, object], ...] = (
+            ("CAD_ONDEMAND_URL", self.CAD_ONDEMAND_URL),
+            ("CAD_ONDEMAND_API_KEY", self.CAD_ONDEMAND_API_KEY),
+        )
+        missing = [name for name, value in values if value is None]
+        if missing:
+            raise ValueError(f"{', '.join(missing)} must be set when CAD_ONDEMAND_ENABLED is true")
         return self
 
     @model_validator(mode="after")

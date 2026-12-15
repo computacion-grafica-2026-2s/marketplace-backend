@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Iterator
+from decimal import Decimal as D
 
 import pytest
 from pydantic import SecretStr
@@ -33,7 +34,9 @@ COMPONENT_CODES: set[str] = set()  # the table and chair example left the seed (
 VALID_TEMPLATE_IDS = {"interior-study", "exterior-study", "music-box", "drone-chassis"}
 # Catalog totals (6 sellable products, and the parameters across all of them).
 TOTAL_PRODUCTS = 6
-TOTAL_PARAMETERS = 18
+# interior 4 (largo, ancho NUMBER + cajon, acabado ENUM), exterior 6 (forma, capacidad, sombrilla, acabado
+# ENUM + largo, ancho NUMBER), music box 2, three drone chassis 3 each = 4 + 6 + 2 + 9 = 21.
+TOTAL_PARAMETERS = 21
 TOTAL_COMPONENTS = 0
 ADMIN_EMAIL = "seed-admin@example.invalid"
 ADMIN_PASSWORD = "a-long-seed-password"
@@ -102,7 +105,7 @@ def test_catalog_content(empty_db: URL) -> None:
             params = list(
                 session.scalars(select(ProductParameter).where(ProductParameter.product_id == product.id))
             )
-            assert 2 <= len(params) <= 4
+            assert 2 <= len(params) <= 6
         types = {p.data_type for p in session.scalars(select(ProductParameter))}
         assert {"ENUM", "NUMBER", "INTEGER"} <= types
         desk = products["INTERIOR_DESK_3D"]
@@ -164,13 +167,14 @@ def test_3d_catalog_products_have_the_contract_parameters(empty_db: URL) -> None
     with Session(engine) as session:
         seed.seed_reference_data(session)
         session.commit()
-        expected = {
+        # The ENUM domain of every 3D product (the pre-generated combinations). Interior and exterior also
+        # carry NUMBER largo/ancho for the on-demand free-measurement builds, checked separately below.
+        expected_enum = {
             "MUSIC_BOX_3D": {
                 "diseno": ["abanico", "floral", "llamas", "mandala", "rombos"],
                 "tamano": ["pequeno", "mediano", "grande"],
             },
             "INTERIOR_DESK_3D": {
-                "ancho": ["120", "140", "160"],
                 "cajon": ["sin", "con"],
                 "acabado": ["roble", "nogal", "blanco"],
             },
@@ -181,7 +185,20 @@ def test_3d_catalog_products_have_the_contract_parameters(empty_db: URL) -> None
                 "acabado": ["madera", "acero"],
             },
         }
-        for code, parameters in expected.items():
+        # Free measurements in cm (NUMBER): (min, max, step). Required on the interior desk, optional on the
+        # exterior table. The music box has none.
+        expected_numeric = {
+            "MUSIC_BOX_3D": {},
+            "INTERIOR_DESK_3D": {
+                "largo": (D("80"), D("200"), D("1"), True),
+                "ancho": (D("40"), D("100"), D("1"), True),
+            },
+            "EXTERIOR_TABLE_3D": {
+                "largo": (D("120"), D("300"), D("1"), False),
+                "ancho": (D("90"), D("200"), D("1"), False),
+            },
+        }
+        for code, enum_params in expected_enum.items():
             product = session.scalars(select(Product).where(Product.code == code)).one()
             rows = list(
                 session.scalars(
@@ -190,10 +207,20 @@ def test_3d_catalog_products_have_the_contract_parameters(empty_db: URL) -> None
                     .order_by(ProductParameter.display_order)
                 )
             )
-            assert {r.name: [o["value"] for o in r.options or []] for r in rows} == parameters
-            assert all(r.data_type == "ENUM" and r.is_required for r in rows)
-            for r in rows:  # the default is one of the options
+            enum_rows = [r for r in rows if r.data_type == "ENUM"]
+            assert {r.name: [o["value"] for o in r.options or []] for r in enum_rows} == enum_params
+            for r in enum_rows:  # ENUM parameters are required and the default is one of the options
+                assert r.is_required
                 assert r.default_value in [o["value"] for o in r.options or []]
+            numeric_rows = {r.name: r for r in rows if r.data_type == "NUMBER"}
+            assert {
+                name: (r.min_value, r.max_value, r.step_value, r.is_required)
+                for name, r in numeric_rows.items()
+            } == expected_numeric[code]
+            for r in numeric_rows.values():  # measured in cm, default within [min, max]
+                assert r.unit == "cm"
+                assert r.min_value is not None and r.max_value is not None
+                assert r.min_value <= D(str(r.default_value)) <= r.max_value
     engine.dispose()
 
 

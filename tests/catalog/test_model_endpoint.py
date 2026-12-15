@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -14,13 +15,21 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.infrastructure.catalog.errors import CatalogUnavailableError
 from app.infrastructure.catalog.fake import FakeCatalogStore
+from app.infrastructure.catalog.ondemand import (
+    FakeOnDemandClient,
+    OnDemandModel,
+    OnDemandPart,
+    OnDemandUnavailableError,
+)
+from app.infrastructure.catalog.service import CatalogService
 from app.modules.products.models import Product
-from tests.cad.conftest import user_headers
+from tests.cad.conftest import SessionFactory, build_client, user_headers
 from tests.catalog.conftest import catalog_parameters_of, default_configuration
 from tests.catalog.support import OTHER_VERSION, POINTER_PATH, VERSION, Model, publish
 from tests.quotations.conftest import FakeClock, make_user, product_by_code
 
 EXTERIOR = "EXTERIOR_TABLE_3D"
+INTERIOR = "INTERIOR_DESK_3D"
 
 
 def url(session: Session, code: str = EXTERIOR) -> str:
@@ -247,3 +256,123 @@ def test_the_response_reports_the_version_when_the_catalog_is_republished(
     second = catalog_client.post(url(session), json=body, headers=headers).json()
     assert second["catalog_version"] == OTHER_VERSION
     assert OTHER_VERSION in second["glb_url"] and VERSION not in second["glb_url"]  # links of ONE version
+
+
+# ---------------------------------------------------------------- on-demand (free measurements)
+#
+# A configuration that is not a pre-generated combination triggers an on-demand build on the cad-worker:
+# the GLB is cached in S3 under catalog/ondemand/<group>/<key>.glb and the backend presigns it. These tests
+# wire a FakeOnDemandClient and a FakeCatalogStore, so no live worker or S3 is touched.
+
+ONDEMAND_GLB = "catalog/ondemand/muebles_interior/sin-roble-l175-a90.glb"
+
+
+def free_interior_configuration(session: Session) -> dict[str, object]:
+    """A valid interior configuration with free measurements that is not a pre-generated combination."""
+    return {**default_configuration(session, INTERIOR), "largo": "175", "ancho": "90"}
+
+
+def interior_model() -> OnDemandModel:
+    return OnDemandModel(
+        group="muebles_interior",
+        key="sin-roble-l175-a90",
+        glb_path=ONDEMAND_GLB,
+        cached=False,
+        parts=(
+            OnDemandPart(name="Tablero_Escritorio", label="Tablero del escritorio"),
+            OnDemandPart(name="Silla", label="Silla"),
+        ),
+    )
+
+
+@pytest.fixture
+def ondemand() -> FakeOnDemandClient:
+    """A fake on-demand client that answers any interior free-measurement request with a cached GLB path."""
+    return FakeOnDemandClient(default=interior_model())
+
+
+@pytest.fixture
+def ondemand_client(
+    cad_settings: Settings,
+    factory: SessionFactory,
+    clock: FakeClock,
+    catalog: CatalogService,
+    ondemand: FakeOnDemandClient,
+) -> Iterator[TestClient]:
+    """A client with the catalog on AND an on-demand client wired (CAD_ONDEMAND_ENABLED equivalent)."""
+    for client in build_client(cad_settings, factory, clock):
+        client.app.state.catalog = catalog  # type: ignore[attr-defined]
+        client.app.state.ondemand = ondemand  # type: ignore[attr-defined]
+        yield client
+
+
+def test_a_free_measurement_configuration_builds_on_demand_and_presigns_the_glb(
+    session: Session,
+    ondemand_client: TestClient,
+    headers: dict[str, str],
+    published: Model,
+    ondemand: FakeOnDemandClient,
+    clock: FakeClock,
+) -> None:
+    response = ondemand_client.post(
+        url(session, INTERIOR), json={"configuration": free_interior_configuration(session)}, headers=headers
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(body) == {"catalog_version", "glb_url", "poster_url", "expires_at", "parts"}
+    assert body["catalog_version"] == VERSION  # the version of the published catalog the links belong to
+    assert ONDEMAND_GLB in body["glb_url"] and "signature=fake" in body["glb_url"]
+    assert body["poster_url"] is None  # an on-demand model is a GLB only, no pre-rendered poster
+    assert datetime.fromisoformat(body["expires_at"]) == clock() + timedelta(seconds=900)
+    assert body["parts"] == [
+        {"name": "Tablero_Escritorio", "label": "Tablero del escritorio"},
+        {"name": "Silla", "label": "Silla"},
+    ]
+    # The worker was called once with the normalized string parameters (numbers as decimal strings).
+    assert ondemand.calls == [
+        ("interior-study", {"largo": "175", "ancho": "90", "cajon": "sin", "acabado": "roble"})
+    ]
+
+
+def test_with_on_demand_disabled_a_free_measurement_configuration_is_still_404(
+    session: Session, catalog_client: TestClient, headers: dict[str, str], published: Model
+) -> None:
+    """``catalog_client`` has no on-demand client wired: the free size is a plain MODEL_NOT_AVAILABLE."""
+    response = catalog_client.post(
+        url(session, INTERIOR), json={"configuration": free_interior_configuration(session)}, headers=headers
+    )
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "MODEL_NOT_AVAILABLE"
+
+
+def test_a_transient_on_demand_failure_is_503_with_a_safe_message(
+    session: Session,
+    ondemand_client: TestClient,
+    headers: dict[str, str],
+    published: Model,
+    ondemand: FakeOnDemandClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    ondemand.default = OnDemandUnavailableError("the on-demand service failed")
+    with caplog.at_level(logging.DEBUG):
+        response = ondemand_client.post(
+            url(session, INTERIOR),
+            json={"configuration": free_interior_configuration(session)},
+            headers=headers,
+        )
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "MODEL_SERVICE_UNAVAILABLE"
+    assert "the on-demand service failed" not in response.text  # the provider text never reaches the client
+
+
+def test_a_non_parametric_template_is_never_built_on_demand(
+    session: Session, ondemand_client: TestClient, headers: dict[str, str], published: Model
+) -> None:
+    """The music box stays a standard ENUM product: a missing combination is 404, not an on-demand build."""
+    configuration = {**default_configuration(session, "MUSIC_BOX_3D"), "tamano": "grande"}
+    response = ondemand_client.post(
+        url(session, "MUSIC_BOX_3D"), json={"configuration": configuration}, headers=headers
+    )
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "MODEL_NOT_AVAILABLE"

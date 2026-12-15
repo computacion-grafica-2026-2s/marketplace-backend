@@ -8,8 +8,21 @@ from __future__ import annotations
 
 from app.core.clock import Clock, utc_now
 from app.core.config import Settings
+from app.infrastructure.catalog.ondemand import HttpOnDemandClient, OnDemandClient
 from app.infrastructure.catalog.s3 import S3CatalogStore
 from app.infrastructure.catalog.service import CatalogService
+
+
+def build_ondemand_client(settings: Settings) -> OnDemandClient | None:
+    """The on-demand build client, or ``None`` when ``CAD_ONDEMAND_ENABLED`` is false."""
+    if not settings.CAD_ONDEMAND_ENABLED:
+        return None
+    assert settings.CAD_ONDEMAND_URL is not None and settings.CAD_ONDEMAND_API_KEY is not None
+    return HttpOnDemandClient(
+        base_url=str(settings.CAD_ONDEMAND_URL),
+        api_key=settings.CAD_ONDEMAND_API_KEY.get_secret_value(),
+        timeout_seconds=settings.CAD_ONDEMAND_TIMEOUT_SECONDS,
+    )
 
 
 def build_catalog_service(settings: Settings, clock: Clock = utc_now) -> CatalogService | None:

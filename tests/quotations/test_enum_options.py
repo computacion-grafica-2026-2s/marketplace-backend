@@ -35,7 +35,8 @@ D = Decimal
 # Default options of each product, as in the seed.
 EXTERIOR = {"forma": "rectangular", "capacidad": "6", "sombrilla": "abierta", "acabado": "madera"}
 BOX = {"diseno": "abanico", "tamano": "mediano"}
-DESK = {"ancho": "140", "cajon": "sin", "acabado": "roble"}
+# largo/ancho are free measurements (NUMBER, cm); cajon/acabado are ENUM. Width is the desk's `largo`.
+DESK = {"largo": "140", "ancho": "60", "cajon": "sin", "acabado": "roble"}
 
 
 class Quoter:
@@ -154,7 +155,7 @@ def test_music_box_detailed_designs_take_longer_to_engrave(
 
 
 def test_desk_price_grows_with_width_and_drawer(quoter: Quoter) -> None:
-    widths = {w: quoter.quote("INTERIOR_DESK_3D", DESK, ancho=w) for w in ("120", "140", "160")}
+    widths = {w: quoter.quote("INTERIOR_DESK_3D", DESK, largo=w) for w in ("120", "140", "160")}
     assert price(widths["120"]) < price(widths["140"]) < price(widths["160"])
     assert [days(widths[w]) for w in ("120", "140", "160")] == [D("7"), D("7"), D("7.5")]  # 160 reinforces
     without = quoter.quote("INTERIOR_DESK_3D", DESK, cajon="sin")

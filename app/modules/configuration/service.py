@@ -2,13 +2,20 @@
 
 import logging
 import uuid
-from typing import Any
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any, Protocol
 
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import AppError, ErrorDetail, NotFoundError, UnprocessableError
 from app.infrastructure.catalog.errors import CatalogError
 from app.infrastructure.catalog.manifest import ModelEntry
+from app.infrastructure.catalog.ondemand import (
+    OnDemandClient,
+    OnDemandModelNotAvailableError,
+    OnDemandUnavailableError,
+)
 from app.infrastructure.catalog.service import CatalogService, ModelLinks
 from app.modules.configuration import domain
 from app.modules.configuration.domain import ParameterDefinition, TemplateInfo, ValidationResult
@@ -16,6 +23,28 @@ from app.modules.products import service as products_service
 from app.modules.products.models import Product, ProductParameter
 
 logger = logging.getLogger("app.configuration")
+
+# Templates that can be built to a free size on demand (the cad-worker allowlist; the music box stays a
+# standard ENUM catalogue product and is never built on demand).
+ONDEMAND_TEMPLATES = frozenset({"interior-study", "exterior-study"})
+
+
+class ModelPart(Protocol):
+    name: str
+    label: str
+
+
+@dataclass(frozen=True)
+class _Part:
+    name: str
+    label: str
+
+
+@dataclass(frozen=True)
+class _OnDemandEntry:
+    """The subset of a ``ModelEntry`` the API layer consumes (``parts``) for an on-demand model."""
+
+    parts: Sequence[_Part]
 
 
 def to_definition(row: ProductParameter) -> ParameterDefinition:
@@ -90,14 +119,22 @@ def model_for_configuration(
     catalog: CatalogService | None,
     product_id: uuid.UUID,
     configuration: dict[str, Any],
-) -> tuple[ModelEntry, ModelLinks, str]:
+    ondemand: OnDemandClient | None = None,
+) -> tuple[_OnDemandEntry | ModelEntry, ModelLinks, str]:
     """Entry of the 3D catalog and presigned links for a product configuration.
 
     The configuration goes through the same validation and normalization as ``validate-configuration``.
     Also returns the catalog version the links belong to. The GLB is resolved against the CURRENT version on
     every call, while a quotation PDF stays pinned to the version of its calculation, so the two can differ
     after a new publication: the client compares ``catalog_version`` with the one it already shows.
-    Raises ``ModelNotAvailableError`` (404) when the catalog is off or has no such combination.
+
+    The fast path is the exact match in the published manifest (``manifest.find``). When there is no match
+    and the template can be built on demand (``interior-study`` / ``exterior-study``) and an on-demand client
+    is wired, the cad-worker builds the GLB to the exact size, caches it in S3 and the backend presigns it;
+    the response is the same shape, just slower on a cache miss.
+
+    Raises ``ModelNotAvailableError`` (404) when the catalog is off, the template is not producible or the
+    configuration cannot be built, and ``ModelServiceUnavailableError`` (503) for a transient failure.
     """
     product, definitions = definitions_for(session, product_id)
     result = domain.validate_configuration(definitions, configuration)
@@ -110,15 +147,44 @@ def model_for_configuration(
         )
     if catalog is None or not product.inventor_template_id:
         raise ModelNotAvailableError()
+    template_id = product.inventor_template_id
+    parameters = domain.catalog_parameters(result.normalized)
     try:
         manifest = catalog.manifest()  # one manifest: the links and the reported version agree
-        entry = manifest.find(product.inventor_template_id, domain.catalog_parameters(result.normalized))
-        if entry is None:
-            raise ModelNotAvailableError()
-        return entry, catalog.presign(entry), manifest.version
+        entry = manifest.find(template_id, parameters)
+        if entry is not None:
+            return entry, catalog.presign(entry), manifest.version
     except CatalogError as exc:
         logger.error("catalog model lookup failed", extra={"outcome": exc.code})
         raise ModelServiceUnavailableError() from None
+    # No pre-generated combination: try to build it on demand when the template allows it.
+    if ondemand is not None and template_id in ONDEMAND_TEMPLATES:
+        return _ondemand_model(catalog, ondemand, template_id, parameters, manifest.version)
+    raise ModelNotAvailableError()
+
+
+def _ondemand_model(
+    catalog: CatalogService,
+    ondemand: OnDemandClient,
+    template_id: str,
+    parameters: dict[str, str],
+    version: str,
+) -> tuple[_OnDemandEntry, ModelLinks, str]:
+    """Build (or reuse the cached) GLB on demand and presign it. Maps the client errors to 404/503."""
+    try:
+        model = ondemand.build(template_id, parameters)
+    except OnDemandModelNotAvailableError:
+        raise ModelNotAvailableError() from None
+    except OnDemandUnavailableError as exc:
+        logger.error("on-demand model build failed", extra={"outcome": type(exc).__name__})
+        raise ModelServiceUnavailableError() from None
+    try:
+        links = catalog.presign_glb(model.glb_path)
+    except CatalogError as exc:
+        logger.error("on-demand model presign failed", extra={"outcome": exc.code})
+        raise ModelServiceUnavailableError() from None
+    entry = _OnDemandEntry(parts=[_Part(name=part.name, label=part.label) for part in model.parts])
+    return entry, links, version
 
 
 def validate_for_product(

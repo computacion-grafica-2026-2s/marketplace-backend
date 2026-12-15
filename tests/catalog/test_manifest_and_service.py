@@ -214,6 +214,7 @@ def test_presign_returns_links_for_the_glb_and_the_poster_with_the_expiry() -> N
     entry = service.find_model("exterior-study", model.parameters)
     assert entry is not None
     links = service.presign(entry)
+    assert links.poster_url is not None
     assert "combo-a.glb" in links.glb_url and "combo-a.jpg" in links.poster_url
     assert links.expires_at == NOW + timedelta(seconds=900)
 

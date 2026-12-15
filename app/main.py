@@ -13,7 +13,7 @@ from app.core.config import Settings, load_settings_or_exit
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import CorrelationIdMiddleware
-from app.infrastructure.catalog import build_catalog_service
+from app.infrastructure.catalog import build_catalog_service, build_ondemand_client
 from app.infrastructure.pdf_store import build_pdf_store
 from app.infrastructure.persistence import registry  # noqa: F401  (registers every table for foreign keys)
 from app.modules.admin import api as admin_api
@@ -42,6 +42,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     # None when CATALOG_ENABLED is false. The clock is read at call time so tests can move it.
     app.state.catalog = build_catalog_service(settings, lambda: getattr(app.state, "clock", utc_now)())
+    # The on-demand build client, or None when CAD_ONDEMAND_ENABLED is false (then the model endpoint keeps
+    # its 404 for a configuration that is not a pre-generated combination).
+    app.state.ondemand = build_ondemand_client(settings)
     # The temporary PDF store of TEMP_PDF_STORE (a directory by default; the S3 prefix needs no shared disk).
     app.state.pdf_store = build_pdf_store(settings)
     app.state.rate_limiter = RateLimiter()  # in-process, single-process only (see rate_limit.py)
