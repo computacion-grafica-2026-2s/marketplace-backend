@@ -184,11 +184,15 @@ def combinations(code: str) -> list[dict[str, str]]:
     # Only the ENUM parameters (those with options) take part in the cartesian product. The free
     # measurements (largo/ancho, NUMBER) have no options: they stay at their default and are not
     # combined, so a NUMBER parameter does not collapse the product to zero combinations.
+    # Every combination still carries the default of each NUMBER measurement (as the front would send
+    # it), because the engine rejects a configuration that omits a required NUMBER (e.g. the desk's
+    # largo/ancho): otherwise the quote fails the structural validation with ConfigurationInvalidError.
     spec = next(s for s in seed.CATALOG if s.code == code)
+    measures = {p.name: str(p.default_value) for p in spec.parameters if not p.options}
     enums = [p for p in spec.parameters if p.options]
     names = [p.name for p in enums]
     values = [[o["value"] for o in p.options or []] for p in enums]
-    return [dict(zip(names, combo, strict=True)) for combo in itertools.product(*values)]
+    return [{**measures, **dict(zip(names, combo, strict=True))} for combo in itertools.product(*values)]
 
 
 @pytest.mark.parametrize(
@@ -199,7 +203,8 @@ def test_every_combination_can_be_quoted(quoter: Quoter, session: Session, code:
 
     The size (largo/ancho) is now a free NUMBER measurement, so it is not part of these combinations;
     only the ENUM options are: MUSIC_BOX diseno x tamano, EXTERIOR forma x capacidad x sombrilla x acabado,
-    INTERIOR cajon x acabado.
+    INTERIOR cajon x acabado. Each combination still carries the default of every NUMBER measurement
+    (the desk's largo=160/ancho=60), as the front would send, so the engine accepts the configuration.
     """
     combos = combinations(code)
     assert len(combos) == expected
