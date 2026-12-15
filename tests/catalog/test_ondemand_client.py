@@ -24,6 +24,9 @@ from app.infrastructure.catalog.ondemand import (
 BASE_URL = "https://cad-ondemand.invalid"
 API_KEY = "shared-bearer-key"
 
+OK_PDF_PATH = "catalog/ondemand/muebles_interior/con-roble-l175-a90.pdf"
+OK_PDF_SHA256 = "b" * 64
+
 OK_BODY = {
     "key": "con-roble-l175-a90",
     "group": "muebles_interior",
@@ -33,6 +36,9 @@ OK_BODY = {
         {"name": "Tablero_Escritorio", "label": "Tablero del escritorio"},
         {"name": "Silla", "label": "Silla"},
     ],
+    "pdf_path": OK_PDF_PATH,
+    "pdf_size_bytes": 24680,
+    "pdf_sha256": OK_PDF_SHA256,
 }
 
 
@@ -68,7 +74,12 @@ def test_it_posts_the_contract_request_with_the_bearer_credential() -> None:
             OnDemandPart(name="Tablero_Escritorio", label="Tablero del escritorio"),
             OnDemandPart(name="Silla", label="Silla"),
         ),
+        pdf_path=OK_PDF_PATH,
+        pdf_size_bytes=24680,
+        pdf_sha256=OK_PDF_SHA256,
     )
+    # The PDF reference the quotation flow consumes is parsed from the snake_case service fields.
+    assert (model.pdf_path, model.pdf_size_bytes, model.pdf_sha256) == (OK_PDF_PATH, 24680, OK_PDF_SHA256)
 
 
 @pytest.mark.parametrize("status", [400, 404])
@@ -113,8 +124,26 @@ def test_repr_never_carries_the_credential() -> None:
     assert BASE_URL in text
 
 
+def test_a_response_without_the_pdf_fields_is_retryable() -> None:
+    # A service that still answers the Part-3 shape (no PDF) is a deployment mismatch: treat it as a
+    # transient/operational failure (not a "model not available"), so the quotation is retried, not failed.
+    body = {k: v for k, v in OK_BODY.items() if not k.startswith("pdf_")}
+    handler = httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+    with pytest.raises(OnDemandUnavailableError):
+        client_with(handler).build("interior-study", {"largo": "175"})
+
+
 def test_fake_client_seeding_default_and_errors() -> None:
-    model = OnDemandModel(group="g", key="k", glb_path="catalog/ondemand/g/k.glb", cached=True, parts=())
+    model = OnDemandModel(
+        group="g",
+        key="k",
+        glb_path="catalog/ondemand/g/k.glb",
+        cached=True,
+        parts=(),
+        pdf_path="catalog/ondemand/g/k.pdf",
+        pdf_size_bytes=1234,
+        pdf_sha256="c" * 64,
+    )
     fake = FakeOnDemandClient(default=model)
     assert fake.build("exterior-study", {"largo": "200"}) is model
     assert fake.calls == [("exterior-study", {"largo": "200"})]

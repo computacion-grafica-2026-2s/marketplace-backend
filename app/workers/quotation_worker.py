@@ -44,7 +44,8 @@ from app.core.clock import Clock, utc_now
 from app.core.config import Settings, load_settings_or_exit
 from app.core.database import get_session_factory
 from app.core.logging import configure_logging
-from app.infrastructure.catalog import build_catalog_service
+from app.infrastructure.catalog import build_catalog_service, build_ondemand_client
+from app.infrastructure.catalog.ondemand import OnDemandClient
 from app.infrastructure.catalog.service import CatalogService
 from app.infrastructure.job_queue import queue as job_queue
 from app.infrastructure.job_queue.policy import (
@@ -93,6 +94,7 @@ class QuotationWorker:
         jitter: JitterSource = random.random,
         catalog: CatalogService | None = None,
         pdf_store: TempPdfStore | None = None,
+        ondemand: OnDemandClient | None = None,
     ) -> None:
         self.factory = factory
         self.settings = settings
@@ -107,7 +109,9 @@ class QuotationWorker:
         catalog = catalog or build_catalog_service(settings, clock)
         # Built from the settings (TEMP_PDF_STORE) unless a test passes one.
         pdf_store = pdf_store or build_pdf_store(settings)
-        context = WorkflowContext(factory, settings, clock, catalog, pdf_store)
+        # Built from the settings unless a test passes one. None when CAD_ONDEMAND_ENABLED is false.
+        ondemand = ondemand or build_ondemand_client(settings)
+        context = WorkflowContext(factory, settings, clock, catalog, pdf_store, ondemand)
         self.register(
             CALCULATE_QUOTATION,
             lambda job: calculation.calculate_quotation(context, job),

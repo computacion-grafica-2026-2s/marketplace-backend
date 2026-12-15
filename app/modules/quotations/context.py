@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.clock import Clock
 from app.core.config import Settings
+from app.infrastructure.catalog.ondemand import OnDemandClient
 from app.infrastructure.catalog.service import CatalogService
 from app.infrastructure.pdf_store.base import TempPdfStore
 from app.infrastructure.pdf_store.directory import DirectoryPdfStore
@@ -32,6 +33,7 @@ class WorkflowContext:
     clock: Clock
     catalog: CatalogService | None = None  # set when CATALOG_ENABLED=true
     pdf_store: TempPdfStore | None = None  # None: the directory store of the settings
+    ondemand: OnDemandClient | None = None  # set when CAD_ONDEMAND_ENABLED=true (needs the catalog on)
 
     @property
     def pdfs(self) -> TempPdfStore:

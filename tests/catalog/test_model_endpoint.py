@@ -265,6 +265,7 @@ def test_the_response_reports_the_version_when_the_catalog_is_republished(
 # wire a FakeOnDemandClient and a FakeCatalogStore, so no live worker or S3 is touched.
 
 ONDEMAND_GLB = "catalog/ondemand/muebles_interior/sin-roble-l175-a90.glb"
+ONDEMAND_PDF = "catalog/ondemand/muebles_interior/sin-roble-l175-a90.pdf"
 
 
 def free_interior_configuration(session: Session) -> dict[str, object]:
@@ -282,6 +283,9 @@ def interior_model() -> OnDemandModel:
             OnDemandPart(name="Tablero_Escritorio", label="Tablero del escritorio"),
             OnDemandPart(name="Silla", label="Silla"),
         ),
+        pdf_path=ONDEMAND_PDF,
+        pdf_size_bytes=2048,
+        pdf_sha256="a" * 64,
     )
 
 

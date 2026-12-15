@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import NoReturn, Protocol
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, ValidationError
 
 logger = logging.getLogger("app.catalog.ondemand")
 
@@ -60,13 +60,22 @@ class OnDemandPart:
 
 @dataclass(frozen=True)
 class OnDemandModel:
-    """The cad-worker answer: the group, the key, the cached GLB bucket path and the part labels."""
+    """The cad-worker answer: the group, the key, the cached GLB path, the part labels and the PDF ref.
+
+    ``cached`` describes the GLB only; there is no separate flag for the PDF. The three ``pdf_*`` fields are
+    the technical-drawing PDF the on-demand build also produces and caches next to the GLB, under
+    ``catalog/ondemand/<group>/<key>.pdf`` in the same S3 bucket the backend catalog reads. They form a
+    ``(path, size_bytes, sha256)`` reference the quotation flow uses exactly like a manifest PDF ref.
+    """
 
     group: str
     key: str
     glb_path: str
     cached: bool
     parts: tuple[OnDemandPart, ...]
+    pdf_path: str
+    pdf_size_bytes: int
+    pdf_sha256: str
 
 
 class OnDemandClient(Protocol):
@@ -97,6 +106,9 @@ class _Response(BaseModel):
     glb_path: StrictStr = Field(min_length=1)
     cached: StrictBool
     parts: list[_Part] = []
+    pdf_path: StrictStr = Field(min_length=1)
+    pdf_size_bytes: StrictInt = Field(gt=0)
+    pdf_sha256: StrictStr = Field(min_length=1)
 
 
 def _parse(body: bytes) -> OnDemandModel:
@@ -110,6 +122,9 @@ def _parse(body: bytes) -> OnDemandModel:
         glb_path=parsed.glb_path,
         cached=parsed.cached,
         parts=tuple(OnDemandPart(name=p.name, label=p.label) for p in parsed.parts),
+        pdf_path=parsed.pdf_path,
+        pdf_size_bytes=parsed.pdf_size_bytes,
+        pdf_sha256=parsed.pdf_sha256,
     )
 
 
