@@ -272,10 +272,12 @@ def test_weekend_calculation_starts_on_monday(
                 "FASTENERS",
             },
         ),
-        # max(cut 1 + surface 1 + assembly 1, chair 1) + packaging 1 + transport 3 (140 cm, no drawer, oak)
+        # Default config is largo 160 cm (>= 160 adds the 0.5-day central reinforcement), no drawer, oak.
+        # Critical path: cut 1 + reinforcement 0.5 + surface 1 + assembly 1 + packaging 1 + transport 3
+        # = 7.5 (the chair branch of 1 day runs in parallel and is shorter).
         (
             "INTERIOR_DESK_3D",
-            D("7"),
+            D("7.5"),
             D("207.96"),
             {
                 "WOOD_BOARD",
